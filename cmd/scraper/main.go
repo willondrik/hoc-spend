@@ -12,7 +12,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -42,6 +44,8 @@ type runOptions struct {
 	fiscalYear       int
 	fiscalQuarter    int
 }
+
+const mpDetailWorkers = 12
 
 func main() {
 	var (
@@ -210,16 +214,24 @@ func runDomain(ctx context.Context, pool *pgxpool.Pool, loader *load.Loader, ser
 		fmt.Print(" audit=enabled")
 	}
 	fmt.Println()
+	if check.domain == load.ReportDomainMP {
+		if err := preflightMPConstituencies(service, selected); err != nil {
+			return err
+		}
+	}
 	stats := domainRunStats{}
 	for _, report := range selected {
 		var result load.DetailLoadResult
 		var audit auditResult
+		started := time.Now()
 		switch check.domain {
 		case load.ReportDomainMP:
+			fetchStarted := time.Now()
 			subjects, profiles, err := mpReportSubjects(service, report)
 			if err != nil {
 				return fmt.Errorf("build MP FY%d Q%d: %w", report.FiscalYear, report.FiscalQuarter, err)
 			}
+			fmt.Printf("  built MP FY%d Q%d subjects=%d fetch=%s\n", report.FiscalYear, report.FiscalQuarter, len(subjects), time.Since(fetchStarted).Round(time.Millisecond))
 			if err := loader.ReuseExistingMPSubjectProfiles(ctx, report, subjects); err != nil {
 				return fmt.Errorf("reuse MP identities FY%d Q%d: %w", report.FiscalYear, report.FiscalQuarter, err)
 			}
@@ -228,13 +240,21 @@ func runDomain(ctx context.Context, pool *pgxpool.Pool, loader *load.Loader, ser
 			if err != nil {
 				return fmt.Errorf("load MP identities FY%d Q%d: %w", report.FiscalYear, report.FiscalQuarter, err)
 			}
-			result, err = loader.LoadMPReport(ctx, report, subjects)
+			loadStarted := time.Now()
+			result, err = loader.LoadMPReportWithProgress(ctx, report, subjects, func(completed, total int) {
+				if completed%25 == 0 || completed == total {
+					fmt.Printf("  persisted MP subjects %d/%d\n", completed, total)
+				}
+			})
 			if err != nil {
 				return fmt.Errorf("load MP FY%d Q%d: %w", report.FiscalYear, report.FiscalQuarter, err)
 			}
+			fmt.Printf("  persisted MP FY%d Q%d load=%s\n", report.FiscalYear, report.FiscalQuarter, time.Since(loadStarted).Round(time.Millisecond))
 			if opts.audit {
+				auditStarted := time.Now()
 				audit = auditMPParsed(report, subjects)
 				audit.merge(auditMPPersisted(ctx, pool, report, subjects))
+				fmt.Printf("  audited MP FY%d Q%d audit=%s\n", report.FiscalYear, report.FiscalQuarter, time.Since(auditStarted).Round(time.Millisecond))
 			}
 			fmt.Printf("  MP identities FY%d Q%d received=%d inserted=%d existing=%d duplicates=%d\n", report.FiscalYear, report.FiscalQuarter, profileResult.Received, profileResult.Inserted, profileResult.Existing, profileResult.DuplicateInput)
 		case load.ReportDomainAdministration:
@@ -268,6 +288,7 @@ func runDomain(ctx context.Context, pool *pgxpool.Pool, loader *load.Loader, ser
 		}
 		stats.add(result, audit)
 		fmt.Printf("  loaded FY%d Q%d reports=%d subjects=%d expenses=%d children=%d existing=%d\n", report.FiscalYear, report.FiscalQuarter, result.Reports, result.Subjects, result.Expenses, result.ChildRecords, result.ExistingRows)
+		fmt.Printf("  completed FY%d Q%d total=%s\n", report.FiscalYear, report.FiscalQuarter, time.Since(started).Round(time.Millisecond))
 		if opts.audit {
 			fmt.Printf("  audit FY%d Q%d %s\n", report.FiscalYear, report.FiscalQuarter, audit)
 			for _, detail := range audit.Details {
@@ -296,26 +317,23 @@ func runDomain(ctx context.Context, pool *pgxpool.Pool, loader *load.Loader, ser
 // cross-period matching to a current or similarly named former member while
 // allowing every disclosed subject to be loaded.
 func mpReportSubjects(service *extract.ExtractSvc, report types.ExpenditureReport) ([]load.MPReportSubject, []*types.MPDetails, error) {
-	response, err := service.GetByURL(report.URL)
+	summaries, err := mpReportSummaries(service, report)
 	if err != nil {
-		return nil, nil, fmt.Errorf("fetch report page: %w", err)
+		return nil, nil, err
 	}
-	doc, parseErr := goquery.NewDocumentFromReader(response.Body)
-	closeErr := response.Body.Close()
-	if parseErr != nil {
-		return nil, nil, fmt.Errorf("parse report page: %w", parseErr)
+	type subjectInput struct {
+		index    int
+		identity string
+		province string
+		summary  types.MPExpenseSummary
 	}
-	if closeErr != nil {
-		return nil, nil, fmt.Errorf("close report page: %w", closeErr)
+	type subjectResult struct {
+		input    subjectInput
+		expenses types.MPExpenses
+		err      error
 	}
 
-	summaries, err := transform.Mps(doc, report.FiscalYear, report.DateRange, report.FiscalQuarter)
-	if err != nil {
-		return nil, nil, fmt.Errorf("transform MP summaries: %w", err)
-	}
-	subjects := make([]load.MPReportSubject, 0, len(summaries))
-	profiles := make([]*types.MPDetails, 0, len(summaries))
-	seen := make(map[string]struct{}, len(summaries))
+	inputs := make([]subjectInput, len(summaries))
 	for index, summary := range summaries {
 		if summary == nil {
 			return nil, nil, fmt.Errorf("report contains a nil MP summary")
@@ -329,20 +347,114 @@ func mpReportSubjects(service *extract.ExtractSvc, report types.ExpenditureRepor
 		if !found {
 			return nil, nil, fmt.Errorf("resolve province for constituency %q: no configured mapping", summary.Constituency)
 		}
-		expenses, err := mpExpenses(service, *summary)
-		if err != nil {
-			return nil, nil, fmt.Errorf("fetch %s %s details: %w", summary.Name.FirstName, summary.Name.LastName, err)
+		inputs[index] = subjectInput{index: index, identity: identity, province: province, summary: *summary}
+	}
+
+	jobs := make(chan subjectInput)
+	results := make(chan subjectResult, len(inputs))
+	workers := min(mpDetailWorkers, len(inputs))
+	var workersDone sync.WaitGroup
+	workersDone.Add(workers)
+	for range workers {
+		go func() {
+			defer workersDone.Done()
+			for input := range jobs {
+				expenses, err := mpExpenses(service, input.summary)
+				results <- subjectResult{input: input, expenses: expenses, err: err}
+			}
+		}()
+	}
+	go func() {
+		workersDone.Wait()
+		close(results)
+	}()
+	go func() {
+		for _, input := range inputs {
+			jobs <- input
 		}
-		if (index+1)%25 == 0 || index+1 == len(summaries) {
-			fmt.Printf("  fetched MP details %d/%d\n", index+1, len(summaries))
+		close(jobs)
+	}()
+
+	subjects := make([]load.MPReportSubject, len(inputs))
+	var firstErr error
+	completed := 0
+	for result := range results {
+		completed++
+		if result.err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("fetch %s %s details: %w", result.input.summary.Name.FirstName, result.input.summary.Name.LastName, result.err)
 		}
-		subjects = append(subjects, load.MPReportSubject{SourceIdentity: identity, Province: province, Summary: *summary, Expenses: expenses})
-		if _, exists := seen[identity]; !exists {
-			profiles = append(profiles, &types.MPDetails{Name: summary.Name, SourceIdentity: identity})
-			seen[identity] = struct{}{}
+		if result.err == nil {
+			subjects[result.input.index] = load.MPReportSubject{
+				SourceIdentity: result.input.identity,
+				Province:       result.input.province,
+				Summary:        result.input.summary,
+				Expenses:       result.expenses,
+			}
+		}
+		if completed%25 == 0 || completed == len(inputs) {
+			fmt.Printf("  fetched MP details %d/%d\n", completed, len(inputs))
 		}
 	}
+	if firstErr != nil {
+		return nil, nil, firstErr
+	}
+
+	profiles := mpProfilesFromSubjects(subjects)
 	return subjects, profiles, nil
+}
+
+func mpReportSummaries(service *extract.ExtractSvc, report types.ExpenditureReport) ([]*types.MPExpenseSummary, error) {
+	response, err := service.GetByURL(report.URL)
+	if err != nil {
+		return nil, fmt.Errorf("fetch report page: %w", err)
+	}
+	doc, parseErr := goquery.NewDocumentFromReader(response.Body)
+	closeErr := response.Body.Close()
+	if parseErr != nil {
+		return nil, fmt.Errorf("parse report page: %w", parseErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close report page: %w", closeErr)
+	}
+
+	summaries, err := transform.Mps(doc, report.FiscalYear, report.DateRange, report.FiscalQuarter)
+	if err != nil {
+		return nil, fmt.Errorf("transform MP summaries: %w", err)
+	}
+	for _, summary := range summaries {
+		if summary == nil {
+			return nil, fmt.Errorf("report contains a nil MP summary")
+		}
+		summary.URL = report.URL
+	}
+	return summaries, nil
+}
+
+func preflightMPConstituencies(service *extract.ExtractSvc, reports []types.ExpenditureReport) error {
+	missing := make(map[string]struct{})
+	subjectCount := 0
+	for _, report := range reports {
+		summaries, err := mpReportSummaries(service, report)
+		if err != nil {
+			return fmt.Errorf("preflight MP FY%d Q%d: %w", report.FiscalYear, report.FiscalQuarter, err)
+		}
+		subjectCount += len(summaries)
+		for _, summary := range summaries {
+			if _, found := load.ProvinceForConstituency(summary.Constituency); !found {
+				missing[strings.TrimSpace(summary.Constituency)] = struct{}{}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		constituencies := make([]string, 0, len(missing))
+		for constituency := range missing {
+			constituencies = append(constituencies, constituency)
+		}
+		sort.Strings(constituencies)
+		return fmt.Errorf("MP constituency preflight found %d unmapped labels: %s", len(constituencies), strings.Join(constituencies, ", "))
+	}
+	fmt.Printf("  MP constituency preflight reports=%d subjects=%d status=PASS\n", len(reports), subjectCount)
+	return nil
 }
 
 func mpExpenses(service *extract.ExtractSvc, summary types.MPExpenseSummary) (types.MPExpenses, error) {

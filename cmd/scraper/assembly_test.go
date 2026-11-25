@@ -115,6 +115,62 @@ func TestMPReportSubjectsFetchesAllDetails(t *testing.T) {
 	}
 }
 
+func TestMPReportSubjectsFetchesDetailsConcurrently(t *testing.T) {
+	var inFlight atomic.Int32
+	var peakInFlight atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/report":
+			_, _ = w.Write([]byte(`<table id="data-table"><tbody>` +
+				`<tr><td>Doe, Jane</td><td>Toronto Centre</td><td>Example Caucus</td><td>$100.00</td><td><a href="` + serverURL(request) + `/travel/1">$30.00</a></td><td><a href="` + serverURL(request) + `/hospitality/1">$20.00</a></td><td><a href="` + serverURL(request) + `/contracts/1">$10.00</a></td></tr>` +
+				`<tr><td>Smith, John</td><td>Toronto Centre</td><td>Example Caucus</td><td>$100.00</td><td><a href="` + serverURL(request) + `/travel/2">$30.00</a></td><td><a href="` + serverURL(request) + `/hospitality/2">$20.00</a></td><td><a href="` + serverURL(request) + `/contracts/2">$10.00</a></td></tr>` +
+				`</tbody></table>`))
+		default:
+			current := inFlight.Add(1)
+			for {
+				peak := peakInFlight.Load()
+				if current <= peak || peakInFlight.CompareAndSwap(peak, current) {
+					break
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+			inFlight.Add(-1)
+			_, _ = w.Write([]byte(`<table><tbody></tbody></table>`))
+		}
+	}))
+	defer server.Close()
+
+	report := types.ExpenditureReport{URL: server.URL + "/report", FiscalYear: 2026, FiscalQuarter: 1, DateRange: types.DateRange{StartDate: "2026-04-01", EndDate: "2026-06-30"}}
+	if _, _, err := mpReportSubjects(testService(server.Client()), report); err != nil {
+		t.Fatalf("mpReportSubjects() error = %v", err)
+	}
+	if peakInFlight.Load() < 2 {
+		t.Fatalf("peak simultaneous detail requests = %d, want at least 2", peakInFlight.Load())
+	}
+}
+
+func TestPreflightMPConstituenciesReportsAllMissingLabelsBeforeDetailFetches(t *testing.T) {
+	var detailRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/report":
+			_, _ = w.Write([]byte(`<table id="data-table"><tbody><tr><td>Doe, Jane</td><td>Toronto Centre</td><td>Example Caucus</td><td>$100.00</td><td><a href="` + serverURL(request) + `/travel">$30.00</a></td><td><a href="` + serverURL(request) + `/hospitality">$20.00</a></td><td><a href="` + serverURL(request) + `/contracts">$10.00</a></td></tr><tr><td>Smith, John</td><td>Example Riding</td><td>Example Caucus</td><td>$100.00</td><td><a href="` + serverURL(request) + `/travel">$30.00</a></td><td><a href="` + serverURL(request) + `/hospitality">$20.00</a></td><td><a href="` + serverURL(request) + `/contracts">$10.00</a></td></tr></tbody></table>`))
+		default:
+			detailRequests.Add(1)
+			http.NotFound(w, request)
+		}
+	}))
+	defer server.Close()
+
+	err := preflightMPConstituencies(testService(server.Client()), []types.ExpenditureReport{{URL: server.URL + "/report", FiscalYear: 2026, FiscalQuarter: 1}})
+	if err == nil || !strings.Contains(err.Error(), `1 unmapped labels: Example Riding`) {
+		t.Fatalf("preflightMPConstituencies() error = %v, want missing Example Riding", err)
+	}
+	if detailRequests.Load() != 0 {
+		t.Fatalf("detail requests = %d, want 0 before preflight passes", detailRequests.Load())
+	}
+}
+
 func testService(client *http.Client) *extract.ExtractSvc {
 	manager := requests.NewRequestManagerWithClient(client)
 	manager.SetRetryDelay(func(time.Duration) {})

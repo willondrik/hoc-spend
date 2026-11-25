@@ -186,11 +186,15 @@ The loader also has one-transaction APIs for complete parsed quarterly reports:
 - `Loader.LoadMPReport(ctx, report, []load.MPReportSubject)`
 
 Each persists its report header, subjects where applicable, expenses, and
-supplier/place/traveller children in the same transaction. Detail rows are
-additive and never update an existing source row. MP and Officer report-subject
-rows are refreshed on every complete report load so corrected source summary
-totals and category URLs can be backfilled by a re-scrape. A failed load rolls
-back the whole report transaction, allowing a later run to retry it cleanly.
+supplier/place/traveller children idempotently. Detail rows are additive and
+never update an existing source row. MP subjects are committed in bounded
+50-subject transactions, avoiding both quarter-wide identity-lock retention and
+the remote-database overhead of one commit per subject; a failed MP run can
+safely resume from the last committed batch. Administration and Officer reports
+remain single-transaction loads.
+MP and Officer report-subject rows are refreshed on every complete report load
+so corrected source summary totals and category URLs can be backfilled by a
+re-scrape.
 
 For MP report subjects, `MPReportSubject.SourceIdentity` is required and must
 already exist in `mps.source_identity`; name-only MP matching is intentionally

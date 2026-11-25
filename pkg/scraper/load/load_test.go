@@ -32,6 +32,35 @@ func TestUniqueMPProfiles(t *testing.T) {
 	}
 }
 
+func TestCachedPersonResolverStartsWithCommittedPeopleOnly(t *testing.T) {
+	committed := map[string]int64{personCacheKey("Ada", "Lovelace"): 42}
+	resolver := newCachedPersonResolver(committed)
+
+	if got := resolver.ids[personCacheKey("Ada", "Lovelace")]; got != 42 {
+		t.Fatalf("cached committed person ID = %d, want 42", got)
+	}
+	resolver.ids[personCacheKey("Grace", "Hopper")] = 99
+	if _, found := committed[personCacheKey("Grace", "Hopper")]; found {
+		t.Fatal("working cache mutated committed cache before transaction commit")
+	}
+
+	for identity, id := range resolver.ids {
+		committed[identity] = id
+	}
+	if got := committed[personCacheKey("Grace", "Hopper")]; got != 99 {
+		t.Fatalf("committed person ID after merge = %d, want 99", got)
+	}
+}
+
+func TestPersonIdentityNormalizesCaseButCacheKeyDoesNot(t *testing.T) {
+	if got, want := personIdentity(" Ada ", "Lovelace"), personIdentity(" ada ", "lovelace"); got != want {
+		t.Fatalf("personIdentity() = %q, want normalized key %q", got, want)
+	}
+	if personCacheKey("Ada", "Lovelace") == personCacheKey("ada", "lovelace") {
+		t.Fatal("personCacheKey() merged case-distinct source names")
+	}
+}
+
 func TestUniqueMPProfilesRejectsMissingStableIdentity(t *testing.T) {
 	_, _, err := uniqueMPProfiles([]*types.MPDetails{{Name: types.PersonName{FirstName: "Ada"}}})
 	if err == nil {
@@ -64,6 +93,9 @@ func TestProvinceForConstituency(t *testing.T) {
 		{name: "dash and apostrophe variant", constituency: "Taiaiako'n–Parkdale–High Park", wantProvince: "Ontario", wantFound: true},
 		{name: "transition riding", constituency: "Spadina—Fort York", wantProvince: "Ontario", wantFound: true},
 		{name: "source spelling alias", constituency: "Ville-Marie—Le Sud-Ouest—Île-des-Soeurs", wantProvince: "Quebec", wantFound: true},
+		{name: "historic single-city riding", constituency: "Fredericton", wantProvince: "New Brunswick", wantFound: true},
+		{name: "historic riding", constituency: "Timmins—James Bay", wantProvince: "Ontario", wantFound: true},
+		{name: "historic Niagara riding", constituency: "Niagara Centre", wantProvince: "Ontario", wantFound: true},
 		{name: "unknown riding", constituency: "Example Riding", wantFound: false},
 	}
 

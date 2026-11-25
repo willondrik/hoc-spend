@@ -149,9 +149,7 @@ func ensurePerson(ctx context.Context, tx pgx.Tx, name types.PersonName) (int64,
 		return 0, fmt.Errorf("person name is required")
 	}
 
-	// PostgreSQL text values cannot contain NUL bytes, so use a control-byte
-	// separator that cannot be produced by normal trimmed source names.
-	identity := strings.ToLower(firstName) + "\x1f" + strings.ToLower(lastName)
+	identity := personIdentity(firstName, lastName)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, identity); err != nil {
 		return 0, fmt.Errorf("lock person identity: %w", err)
 	}
@@ -175,6 +173,52 @@ RETURNING id`, firstName, lastName).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("insert person: %w", err)
 	}
+	return id, nil
+}
+
+// personIdentity is the advisory-lock key for a source person name.
+// PostgreSQL text values cannot contain NUL bytes, so it uses a control-byte
+// separator that cannot be produced by normal trimmed source names.
+func personIdentity(firstName, lastName string) string {
+	return strings.ToLower(firstName) + "\x1f" + strings.ToLower(lastName)
+}
+
+// personCacheKey preserves the exact, trimmed values used by ensurePerson's
+// lookup. The lock key intentionally folds case, but the people table lookup
+// does not, so using personIdentity here could merge distinct stored rows.
+func personCacheKey(firstName, lastName string) string {
+	return firstName + "\x1f" + lastName
+}
+
+// cachedPersonResolver resolves people through tx on cache misses. Its cache is
+// owned by a single transaction; callers must discard it after rollback.
+type cachedPersonResolver struct {
+	ids map[string]int64
+}
+
+func newCachedPersonResolver(ids map[string]int64) *cachedPersonResolver {
+	copy := make(map[string]int64, len(ids))
+	for identity, id := range ids {
+		copy[identity] = id
+	}
+	return &cachedPersonResolver{ids: copy}
+}
+
+func (r *cachedPersonResolver) ensure(ctx context.Context, tx pgx.Tx, name types.PersonName) (int64, error) {
+	firstName := sourceText(name.FirstName)
+	lastName := sourceText(name.LastName)
+	if firstName == "" && lastName == "" {
+		return 0, fmt.Errorf("person name is required")
+	}
+	key := personCacheKey(firstName, lastName)
+	if id, ok := r.ids[key]; ok {
+		return id, nil
+	}
+	id, err := ensurePerson(ctx, tx, name)
+	if err != nil {
+		return 0, err
+	}
+	r.ids[key] = id
 	return id, nil
 }
 

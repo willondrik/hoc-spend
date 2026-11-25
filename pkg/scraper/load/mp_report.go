@@ -19,6 +19,8 @@ type MPReportSubject struct {
 	Expenses       types.MPExpenses
 }
 
+const mpSubjectsPerTransaction = 50
+
 // ReuseExistingMPSubjectProfiles replaces generated source identities with an
 // identity already attached to the same report/name/riding. This protects
 // repeated historical loads when a House report URL changes while retaining
@@ -54,10 +56,24 @@ LIMIT 1`, report.FiscalYear, report.FiscalQuarter,
 	return nil
 }
 
-// LoadMPReport writes an MP quarterly report and all supplied MP details in
-// one transaction. It refuses name-only MP matching: every subject must supply
-// an existing durable source identity.
+// LoadMPReport writes an MP quarterly report and all supplied MP details. It
+// refuses name-only MP matching: every subject must supply an existing durable
+// source identity.
 func (l *Loader) LoadMPReport(ctx context.Context, report types.ExpenditureReport, subjects []MPReportSubject) (DetailLoadResult, error) {
+	return l.LoadMPReportWithProgress(ctx, report, subjects, nil)
+}
+
+// LoadMPReportWithProgress writes the report header once, then commits bounded
+// batches of MP subjects and their detail rows. A historical quarter can contain
+// hundreds of subjects and many traveller rows; a single transaction retains
+// hundreds of person-identity advisory locks for too long, while one transaction
+// per subject creates excessive remote-database commit overhead. Each subject is
+// idempotently keyed, so a later retry safely resumes from the last committed
+// batch.
+//
+// progress is called after each successfully committed subject with its
+// one-based completed count and the total number of subjects.
+func (l *Loader) LoadMPReportWithProgress(ctx context.Context, report types.ExpenditureReport, subjects []MPReportSubject, progress func(completed, total int)) (DetailLoadResult, error) {
 	tx, err := beginLoad(ctx, l)
 	if err != nil {
 		return DetailLoadResult{}, err
@@ -72,20 +88,44 @@ func (l *Loader) LoadMPReport(ctx context.Context, report types.ExpenditureRepor
 	if existing {
 		counts.ExistingRows++
 	}
-	for _, subject := range subjects {
-		loaded, err := loadMPSubject(ctx, tx, reportID, subject)
+	if err := tx.Commit(ctx); err != nil {
+		return DetailLoadResult{}, fmt.Errorf("commit MP report header: %w", err)
+	}
+
+	committedPeople := make(map[string]int64)
+	for batchStart := 0; batchStart < len(subjects); batchStart += mpSubjectsPerTransaction {
+		batchEnd := min(batchStart+mpSubjectsPerTransaction, len(subjects))
+		subjectTx, err := beginLoad(ctx, l)
 		if err != nil {
 			return DetailLoadResult{}, err
 		}
-		counts.add(loaded)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return DetailLoadResult{}, fmt.Errorf("commit MP report: %w", err)
+		batchCounts := loadCounts{}
+		people := newCachedPersonResolver(committedPeople)
+		for index := batchStart; index < batchEnd; index++ {
+			loaded, err := loadMPSubject(ctx, subjectTx, reportID, subjects[index], people)
+			if err != nil {
+				_ = subjectTx.Rollback(ctx)
+				return DetailLoadResult{}, err
+			}
+			batchCounts.add(loaded)
+		}
+		if err := subjectTx.Commit(ctx); err != nil {
+			return DetailLoadResult{}, fmt.Errorf("commit MP subjects %d-%d/%d: %w", batchStart+1, batchEnd, len(subjects), err)
+		}
+		for identity, id := range people.ids {
+			committedPeople[identity] = id
+		}
+		counts.add(batchCounts)
+		if progress != nil {
+			for index := batchStart; index < batchEnd; index++ {
+				progress(index+1, len(subjects))
+			}
+		}
 	}
 	return detailResult(counts), nil
 }
 
-func loadMPSubject(ctx context.Context, tx pgx.Tx, reportID int64, subject MPReportSubject) (loadCounts, error) {
+func loadMPSubject(ctx context.Context, tx pgx.Tx, reportID int64, subject MPReportSubject, people *cachedPersonResolver) (loadCounts, error) {
 	sourceIdentity := sourceText(subject.SourceIdentity)
 	if sourceIdentity == "" {
 		return loadCounts{}, fmt.Errorf("MP report subject source identity is required")
@@ -110,8 +150,16 @@ func loadMPSubject(ctx context.Context, tx pgx.Tx, reportID int64, subject MPRep
 	VALUES ($1, $2, $3, $4, $5, $6)
 	ON CONFLICT (mp_id, constituency, caucus) DO UPDATE SET
 	    province = EXCLUDED.province,
-	    effective_from = COALESCE(mp_affiliations.effective_from, EXCLUDED.effective_from),
-	    effective_to = COALESCE(EXCLUDED.effective_to, mp_affiliations.effective_to),
+    effective_from = CASE
+        WHEN mp_affiliations.effective_from IS NULL THEN EXCLUDED.effective_from
+        WHEN EXCLUDED.effective_from IS NULL THEN mp_affiliations.effective_from
+        ELSE LEAST(mp_affiliations.effective_from, EXCLUDED.effective_from)
+    END,
+    effective_to = CASE
+        WHEN mp_affiliations.effective_to IS NULL THEN EXCLUDED.effective_to
+        WHEN EXCLUDED.effective_to IS NULL THEN mp_affiliations.effective_to
+        ELSE GREATEST(mp_affiliations.effective_to, EXCLUDED.effective_to)
+    END,
 	    updated_at = CURRENT_TIMESTAMP
 	RETURNING id, (xmax = 0)`,
 		mpID, sourceText(subject.Summary.Constituency), sourceText(subject.Summary.Caucus), province, start, end).Scan(&affiliationID, &affiliationInserted)
@@ -158,12 +206,44 @@ RETURNING id, (xmax = 0)`, reportID, affiliationID,
 	if !subjectInserted {
 		counts.ExistingRows++
 	}
-	contractOccurrences := make(map[string]int, len(subject.Expenses.ContractExpenses))
 	contractURL, err := expenseSourceURL(subject.Expenses.ContractExpensesURL, "MP contract expense")
 	if err != nil && len(subject.Expenses.ContractExpenses) > 0 {
 		return loadCounts{}, err
 	}
-	for _, expense := range subject.Expenses.ContractExpenses {
+	loadedContracts, err := loadMPContracts(ctx, tx, subjectID, contractURL, subject.Expenses.ContractExpenses)
+	if err != nil {
+		return loadCounts{}, err
+	}
+	counts.add(loadedContracts)
+	hospitalityURL, err := expenseSourceURL(subject.Expenses.HospitalityExpensesURL, "MP hospitality expense")
+	if err != nil && len(subject.Expenses.HospitalityExpenses) > 0 {
+		return loadCounts{}, err
+	}
+	loadedHospitality, err := loadMPHospitality(ctx, tx, subjectID, hospitalityURL, subject.Expenses.HospitalityExpenses)
+	if err != nil {
+		return loadCounts{}, err
+	}
+	counts.add(loadedHospitality)
+	travelURL, err := expenseSourceURL(subject.Expenses.TravelExpensesURL, "MP travel expense")
+	if err != nil && len(subject.Expenses.TravelExpenses) > 0 {
+		return loadCounts{}, err
+	}
+	loadedTravel, err := loadMPTravels(ctx, tx, subjectID, travelURL, subject.Expenses.TravelExpenses, people)
+	if err != nil {
+		return loadCounts{}, err
+	}
+	counts.add(loadedTravel)
+	return counts, nil
+}
+
+func loadMPContracts(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expenses []*types.ContractExpense) (loadCounts, error) {
+	if len(expenses) == 0 {
+		return loadCounts{}, nil
+	}
+
+	batch := &pgx.Batch{}
+	occurrences := make(map[string]int, len(expenses))
+	for _, expense := range expenses {
 		if expense == nil {
 			return loadCounts{}, fmt.Errorf("MP contract expense is nil")
 		}
@@ -171,158 +251,218 @@ RETURNING id, (xmax = 0)`, reportID, affiliationID,
 		if err != nil {
 			return loadCounts{}, fmt.Errorf("create MP contract source key: %w", err)
 		}
-		contractOccurrences[baseKey]++
-		key, err := occurrenceSourceKey(baseKey, contractOccurrences[baseKey])
+		occurrences[baseKey]++
+		key, err := occurrenceSourceKey(baseKey, occurrences[baseKey])
 		if err != nil {
 			return loadCounts{}, fmt.Errorf("create MP contract occurrence key: %w", err)
 		}
-		loaded, err := loadMPContract(ctx, tx, subjectID, key, contractURL, *expense)
+		date, rawDate := sourceDate(expense.Date)
+		description := sourceText(expense.Description)
+		batch.Queue(`
+INSERT INTO mp_contract_expenses (report_subject_id, source_key, source_url, supplier, description, category, expense_date, source_date, total, is_refunded)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (report_subject_id, source_key) DO NOTHING`,
+			subjectID, key, sourceURL, sourceText(expense.Supplier), description, contractCategory(description), date, rawDate, expense.Total, expense.IsRefunded)
+	}
+
+	results := tx.SendBatch(ctx, batch)
+	counts := loadCounts{Expenses: len(expenses)}
+	for range expenses {
+		tag, err := results.Exec()
 		if err != nil {
-			return loadCounts{}, err
+			return loadCounts{}, fmt.Errorf("insert MP contract: %w", err)
 		}
-		counts.add(loaded)
+		if tag.RowsAffected() == 0 {
+			counts.ExistingRows++
+		}
 	}
-	hospitalityURL, err := expenseSourceURL(subject.Expenses.HospitalityExpensesURL, "MP hospitality expense")
-	if err != nil && len(subject.Expenses.HospitalityExpenses) > 0 {
-		return loadCounts{}, err
+	if err := results.Close(); err != nil {
+		return loadCounts{}, fmt.Errorf("close MP contract batch: %w", err)
 	}
-	for _, expense := range subject.Expenses.HospitalityExpenses {
+	return counts, nil
+}
+
+func loadMPHospitality(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expenses []*types.HospitalityExpense) (loadCounts, error) {
+	type hospitalityEvent struct {
+		items []types.ExpenseItem
+	}
+
+	if len(expenses) == 0 {
+		return loadCounts{}, nil
+	}
+
+	events := make([]hospitalityEvent, len(expenses))
+	eventBatch := &pgx.Batch{}
+	for index, expense := range expenses {
 		if expense == nil {
 			return loadCounts{}, fmt.Errorf("MP hospitality expense is nil")
 		}
-		loaded, err := loadMPHospitality(ctx, tx, subjectID, hospitalityURL, *expense)
+		key, err := sourceKey("mp-hospitality", *expense)
 		if err != nil {
-			return loadCounts{}, err
+			return loadCounts{}, fmt.Errorf("create MP hospitality source key: %w", err)
 		}
-		counts.add(loaded)
+		date, rawDate := sourceDate(expense.Date)
+		events[index].items = expense.Event.ExpenseItems
+		eventBatch.Queue(`
+WITH inserted AS (
+    INSERT INTO mp_hospitality_expenses (report_subject_id, source_key, source_url, expense_date, source_date, location, attendance, purpose, event_type, total_cost, cost_per_person, is_refunded)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    ON CONFLICT (report_subject_id, source_key) DO NOTHING
+    RETURNING id
+)
+SELECT id, TRUE FROM inserted
+UNION ALL
+SELECT id, FALSE FROM mp_hospitality_expenses
+WHERE report_subject_id = $1 AND source_key = $2
+  AND NOT EXISTS (SELECT 1 FROM inserted)`,
+			subjectID, key, sourceURL, date, rawDate, sourceText(expense.Location), expense.Attendance, sourceText(expense.Purpose), sourceText(expense.Event.Type), expense.TotalCost, expense.CostPerPerson, expense.IsRefunded)
 	}
-	travelURL, err := expenseSourceURL(subject.Expenses.TravelExpensesURL, "MP travel expense")
-	if err != nil && len(subject.Expenses.TravelExpenses) > 0 {
-		return loadCounts{}, err
-	}
-	for _, expense := range subject.Expenses.TravelExpenses {
-		if expense == nil {
-			return loadCounts{}, fmt.Errorf("MP travel expense is nil")
-		}
-		loaded, err := loadMPTravel(ctx, tx, subjectID, travelURL, *expense)
-		if err != nil {
-			return loadCounts{}, err
-		}
-		counts.add(loaded)
-	}
-	return counts, nil
-}
 
-func loadMPContract(ctx context.Context, tx pgx.Tx, subjectID int64, key, sourceURL string, expense types.ContractExpense) (loadCounts, error) {
-	date, rawDate := sourceDate(expense.Date)
-	description := sourceText(expense.Description)
-	_, inserted, err := insertOrFindID(ctx, tx, `
-INSERT INTO mp_contract_expenses (report_subject_id, source_key, source_url, supplier, description, category, expense_date, source_date, total, is_refunded)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (report_subject_id, source_key) DO NOTHING RETURNING id`,
-		`SELECT id FROM mp_contract_expenses WHERE report_subject_id = $1 AND source_key = $2`, subjectID, key,
-		sourceURL, sourceText(expense.Supplier), description, contractCategory(description), date, rawDate, expense.Total, expense.IsRefunded)
-	if err != nil {
-		return loadCounts{}, fmt.Errorf("insert MP contract: %w", err)
-	}
-	counts := loadCounts{Expenses: 1}
-	if !inserted {
-		counts.ExistingRows++
-	}
-	return counts, nil
-}
-
-func loadMPHospitality(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expense types.HospitalityExpense) (loadCounts, error) {
-	key, err := sourceKey("mp-hospitality", expense)
-	if err != nil {
-		return loadCounts{}, err
-	}
-	date, rawDate := sourceDate(expense.Date)
-	id, inserted, err := insertOrFindID(ctx, tx, `
-INSERT INTO mp_hospitality_expenses (report_subject_id, source_key, source_url, expense_date, source_date, location, attendance, purpose, event_type, total_cost, cost_per_person, is_refunded)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-ON CONFLICT (report_subject_id, source_key) DO NOTHING RETURNING id`,
-		`SELECT id FROM mp_hospitality_expenses WHERE report_subject_id = $1 AND source_key = $2`, subjectID, key,
-		sourceURL, date, rawDate, sourceText(expense.Location), expense.Attendance, sourceText(expense.Purpose), sourceText(expense.Event.Type), expense.TotalCost, expense.CostPerPerson, expense.IsRefunded)
-	if err != nil {
-		return loadCounts{}, fmt.Errorf("insert MP hospitality: %w", err)
-	}
-	counts := loadCounts{Expenses: 1}
-	if !inserted {
-		counts.ExistingRows++
-	}
-	for _, item := range expense.Event.ExpenseItems {
-		itemKey, err := sourceKey("mp-hospitality-item", item)
-		if err != nil {
-			return loadCounts{}, err
+	eventResults := tx.SendBatch(ctx, eventBatch)
+	eventIDs := make([]int64, len(events))
+	counts := loadCounts{Expenses: len(events)}
+	for index := range events {
+		var inserted bool
+		if err := eventResults.QueryRow().Scan(&eventIDs[index], &inserted); err != nil {
+			_ = eventResults.Close()
+			return loadCounts{}, fmt.Errorf("insert MP hospitality: %w", err)
 		}
-		tag, err := tx.Exec(ctx, `
+		if !inserted {
+			counts.ExistingRows++
+		}
+	}
+	if err := eventResults.Close(); err != nil {
+		return loadCounts{}, fmt.Errorf("close MP hospitality batch: %w", err)
+	}
+
+	itemBatch := &pgx.Batch{}
+	for eventIndex, event := range events {
+		for _, item := range event.items {
+			itemKey, err := sourceKey("mp-hospitality-item", item)
+			if err != nil {
+				return loadCounts{}, fmt.Errorf("create MP hospitality item source key: %w", err)
+			}
+			itemBatch.Queue(`
 INSERT INTO mp_hospitality_expense_items (hospitality_expense_id, source_key, claim, supplier, cost)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (hospitality_expense_id, source_key) DO NOTHING`, id, itemKey, sourceText(item.Claim), sourceText(item.Supplier), item.Cost)
+ON CONFLICT (hospitality_expense_id, source_key) DO NOTHING`, eventIDs[eventIndex], itemKey, sourceText(item.Claim), sourceText(item.Supplier), item.Cost)
+		}
+	}
+	if itemBatch.Len() == 0 {
+		return counts, nil
+	}
+	itemResults := tx.SendBatch(ctx, itemBatch)
+	for range itemBatch.Len() {
+		tag, err := itemResults.Exec()
 		if err != nil {
+			_ = itemResults.Close()
 			return loadCounts{}, fmt.Errorf("insert MP hospitality item: %w", err)
 		}
 		counts.ChildRecords += int(tag.RowsAffected())
 	}
-	return counts, nil
-}
-
-func loadMPTravel(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expense types.TravelExpense) (loadCounts, error) {
-	start, end, sourceStart, sourceEnd := sourceDateRange(expense.DateRange)
-	var id int64
-	err := tx.QueryRow(ctx, `
-INSERT INTO mp_travel_expenses (report_subject_id, source_url, claim, sequence, period_start, period_end, source_period_start, source_period_end, transportation_cost, accommodation_cost, meals_and_incidentals_cost, total_cost, regular_flight_points, special_flight_points, usa_flight_points, is_duplicate, is_refunded)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-ON CONFLICT (report_subject_id, sequence) DO NOTHING RETURNING id`,
-		subjectID, sourceURL, sourceText(expense.Claim), expense.Sequence,
-		start, end, sourceStart, sourceEnd, expense.Costs.Transportation, expense.Costs.Accommodation, expense.Costs.MealsAndIncidentals,
-		expense.Costs.Total, expense.FlightPoints.Regular, expense.FlightPoints.Special, expense.FlightPoints.USA, expense.IsDuplicate, expense.IsRefunded).Scan(&id)
-	inserted := err == nil
-	if err != nil && err != pgx.ErrNoRows {
-		return loadCounts{}, fmt.Errorf("insert MP travel: %w", err)
-	}
-	if !inserted {
-		if err := tx.QueryRow(ctx, `
-SELECT id FROM mp_travel_expenses
-WHERE report_subject_id = $1 AND sequence = $2`, subjectID, expense.Sequence).Scan(&id); err != nil {
-			return loadCounts{}, fmt.Errorf("find existing MP travel: %w", err)
-		}
-	}
-	counts := loadCounts{Expenses: 1}
-	if !inserted {
-		counts.ExistingRows++
-	}
-	for _, traveller := range expense.Travellers {
-		loaded, err := loadMPTraveller(ctx, tx, id, traveller)
-		if err != nil {
-			return loadCounts{}, err
-		}
-		counts.add(loaded)
+	if err := itemResults.Close(); err != nil {
+		return loadCounts{}, fmt.Errorf("close MP hospitality item batch: %w", err)
 	}
 	return counts, nil
 }
 
-func loadMPTraveller(ctx context.Context, tx pgx.Tx, travelID int64, traveller types.Traveller) (loadCounts, error) {
-	key, err := sourceKey("mp-traveller", traveller)
-	if err != nil {
-		return loadCounts{}, err
+func loadMPTravels(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expenses []*types.TravelExpense, people *cachedPersonResolver) (loadCounts, error) {
+	type resolvedTraveller struct {
+		value    types.Traveller
+		personID any
 	}
-	var personID any
-	if sourceText(traveller.Name.FirstName) != "" || sourceText(traveller.Name.LastName) != "" {
-		id, err := ensurePerson(ctx, tx, traveller.Name)
-		if err != nil {
-			return loadCounts{}, fmt.Errorf("resolve MP traveller: %w", err)
+	type resolvedTravel struct {
+		value      types.TravelExpense
+		travellers []resolvedTraveller
+	}
+
+	if len(expenses) == 0 {
+		return loadCounts{}, nil
+	}
+	travels := make([]resolvedTravel, len(expenses))
+	for index, expense := range expenses {
+		if expense == nil {
+			return loadCounts{}, fmt.Errorf("MP travel expense is nil")
 		}
-		personID = id
+		travels[index].value = *expense
+		travels[index].travellers = make([]resolvedTraveller, len(expense.Travellers))
+		for travellerIndex, traveller := range expense.Travellers {
+			var personID any
+			if sourceText(traveller.Name.FirstName) != "" || sourceText(traveller.Name.LastName) != "" {
+				id, err := people.ensure(ctx, tx, traveller.Name)
+				if err != nil {
+					return loadCounts{}, fmt.Errorf("resolve MP traveller: %w", err)
+				}
+				personID = id
+			}
+			travels[index].travellers[travellerIndex] = resolvedTraveller{value: traveller, personID: personID}
+		}
 	}
-	date, rawDate := sourceDate(traveller.Date)
-	tag, err := tx.Exec(ctx, `
+
+	travelBatch := &pgx.Batch{}
+	for _, travel := range travels {
+		start, end, sourceStart, sourceEnd := sourceDateRange(travel.value.DateRange)
+		travelBatch.Queue(`
+WITH inserted AS (
+    INSERT INTO mp_travel_expenses (report_subject_id, source_url, claim, sequence, period_start, period_end, source_period_start, source_period_end, transportation_cost, accommodation_cost, meals_and_incidentals_cost, total_cost, regular_flight_points, special_flight_points, usa_flight_points, is_duplicate, is_refunded)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    ON CONFLICT (report_subject_id, sequence) DO NOTHING
+    RETURNING id
+)
+SELECT id, TRUE FROM inserted
+UNION ALL
+SELECT id, FALSE FROM mp_travel_expenses
+WHERE report_subject_id = $1 AND sequence = $4
+  AND NOT EXISTS (SELECT 1 FROM inserted)`,
+			subjectID, sourceURL, sourceText(travel.value.Claim), travel.value.Sequence,
+			start, end, sourceStart, sourceEnd, travel.value.Costs.Transportation, travel.value.Costs.Accommodation, travel.value.Costs.MealsAndIncidentals,
+			travel.value.Costs.Total, travel.value.FlightPoints.Regular, travel.value.FlightPoints.Special, travel.value.FlightPoints.USA, travel.value.IsDuplicate, travel.value.IsRefunded)
+	}
+	travelResults := tx.SendBatch(ctx, travelBatch)
+	travelIDs := make([]int64, len(travels))
+	counts := loadCounts{Expenses: len(travels)}
+	for index := range travels {
+		var inserted bool
+		if err := travelResults.QueryRow().Scan(&travelIDs[index], &inserted); err != nil {
+			_ = travelResults.Close()
+			return loadCounts{}, fmt.Errorf("insert MP travel: %w", err)
+		}
+		if !inserted {
+			counts.ExistingRows++
+		}
+	}
+	if err := travelResults.Close(); err != nil {
+		return loadCounts{}, fmt.Errorf("close MP travel batch: %w", err)
+	}
+
+	travellerBatch := &pgx.Batch{}
+	for travelIndex, travel := range travels {
+		for _, traveller := range travel.travellers {
+			key, err := sourceKey("mp-traveller", traveller.value)
+			if err != nil {
+				return loadCounts{}, err
+			}
+			date, rawDate := sourceDate(traveller.value.Date)
+			travellerBatch.Queue(`
 INSERT INTO mp_travelers (travel_expense_id, source_key, person_id, traveller_type, purpose, travel_date, source_date, departure_city, destination_city, transportation_mode, distance, distance_unit, emissions, emissions_unit, travel_class)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-ON CONFLICT (travel_expense_id, source_key) DO NOTHING`, travelID, key, personID, sourceText(traveller.Type), sourceText(traveller.Purpose), date, rawDate, sourceText(traveller.DepartureCity), sourceText(traveller.DestinationCity), sourceText(traveller.TransportationMode), traveller.TravelData.Distance, sourceText(traveller.TravelData.DistanceUnit), traveller.TravelData.Emissions, sourceText(traveller.TravelData.EmissionsUnit), sourceText(traveller.TravelData.Class))
-	if err != nil {
-		return loadCounts{}, fmt.Errorf("insert MP traveller: %w", err)
+ON CONFLICT (travel_expense_id, source_key) DO NOTHING`, travelIDs[travelIndex], key, traveller.personID, sourceText(traveller.value.Type), sourceText(traveller.value.Purpose), date, rawDate, sourceText(traveller.value.DepartureCity), sourceText(traveller.value.DestinationCity), sourceText(traveller.value.TransportationMode), traveller.value.TravelData.Distance, sourceText(traveller.value.TravelData.DistanceUnit), traveller.value.TravelData.Emissions, sourceText(traveller.value.TravelData.EmissionsUnit), sourceText(traveller.value.TravelData.Class))
+		}
 	}
-	return loadCounts{ChildRecords: int(tag.RowsAffected())}, nil
+	if travellerBatch.Len() == 0 {
+		return counts, nil
+	}
+	travellerResults := tx.SendBatch(ctx, travellerBatch)
+	for range travellerBatch.Len() {
+		tag, err := travellerResults.Exec()
+		if err != nil {
+			_ = travellerResults.Close()
+			return loadCounts{}, fmt.Errorf("insert MP traveller: %w", err)
+		}
+		counts.ChildRecords += int(tag.RowsAffected())
+	}
+	if err := travellerResults.Close(); err != nil {
+		return loadCounts{}, fmt.Errorf("close MP traveller batch: %w", err)
+	}
+	return counts, nil
 }

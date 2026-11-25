@@ -1,4 +1,5 @@
 constituency,province
+Abbotsford,British Columbia
 Abbotsford—South    Langley,British Columbia
 Abitibi—Baie-James—Nunavik—Eeyou,Quebec
 Abitibi—Témiscamingue,Quebec
@@ -8,14 +9,18 @@ Ahuntsic-Cartierville,Quebec
 Airdrie—Cochrane,Alberta
 Ajax,Ontario
 Alfred-Pellan,Quebec
+Algoma—Manitoulin—Kapuskasing,Ontario
 Algonquin—Renfrew—Pembroke,Ontario
 Argenteuil—La Petite-Nation,Quebec
 Aurora—Oak Ridges—Richmond Hill,Ontario
 Avalon,Newfoundland and Labrador
 Avignon—La Mitis—Matane—Matapédia,Quebec
+Banff—Airdrie,Alberta
 Barrie South—Innisfil,Ontario
+Barrie—Innisfil,Ontario
 Barrie—Springwater—Oro-Medonte,Ontario
 Battle River—Crowfoot,Alberta
+Battlefords—Lloydminster,Saskatchewan
 Battlefords—Lloydminster—Meadow Lake,Saskatchewan
 Bay of Quinte,Ontario
 Beaches—East York,Ontario
@@ -27,16 +32,19 @@ Beauséjour,New Brunswick
 Bellechasse—Les Etchemins—Lévis,Quebec
 Beloeil—Chambly,Quebec
 Berthier—Maskinongé,Quebec
+Bonavista—Burin—Trinity,Newfoundland and Labrador
 Bourassa,Quebec
 Bow River,Alberta
 Bowmanville—Oshawa North,Ontario
 Brampton Centre,Ontario
 Brampton East,Ontario
+Brampton North,Ontario
 Brampton North—Caledon,Ontario
 Brampton South,Ontario
 Brampton West,Ontario
 Brampton—Chinguacousy Park,Ontario
 Brandon—Souris,Manitoba
+Brantford—Brant,Ontario
 Brantford—Brant South—Six Nations,Ontario
 Brome—Missisquoi,Quebec
 Brossard—Saint-Lambert,Quebec
@@ -46,19 +54,23 @@ Burlington North—Milton West,Ontario
 Burnaby Central,British Columbia
 Burnaby North—Seymour,British Columbia
 Burnaby South,British Columbia
+Bécancour—Nicolet—Saurel,Quebec
 Bécancour—Nicolet—Saurel—Alnôbak,Quebec
 Calgary Centre,Alberta
 Calgary Confederation,Alberta
 Calgary Crowfoot,Alberta
 Calgary East,Alberta
+Calgary Forest Lawn,Alberta
 Calgary Heritage,Alberta
 Calgary McKnight,Alberta
 Calgary Midnapore,Alberta
 Calgary Nose Hill,Alberta
+Calgary Rocky Ridge,Alberta
 Calgary Shepard,Alberta
 Calgary Signal Hill,Alberta
 Calgary Skyview,Alberta
 Cambridge,Ontario
+Cape Breton—Canso,Nova Scotia
 Cape Breton—Canso—Antigonish,Nova Scotia
 Cape Spear,Newfoundland and Labrador
 Cardigan,Prince Edward Island
@@ -67,42 +79,53 @@ Carleton,Ontario
 Carlton Trail—Eagle Creek,Saskatchewan
 Central Newfoundland,Newfoundland and Labrador
 Central Nova,Nova Scotia
+Central Okanagan—Similkameen—Nicola,British Columbia
 Charlesbourg—Haute-Saint-Charles,Quebec
+Charleswood—St. James—Assiniboia—Headingley,Manitoba
 Charlottetown,Prince Edward Island
 Chatham-Kent—Leamington,Ontario
 Chicoutimi—Le Fjord,Quebec
 Chilliwack—Hope,British Columbia
 Churchill—Keewatinook Aski,Manitoba
+Châteauguay—Lacolle,Quebec
 Châteauguay—Les Jardins-de-Napierville,Quebec
 Cloverdale—Langley City,British Columbia
+Coast of Bays—Central—Notre Dame,Newfoundland and Labrador
 Columbia—Kootenay—Southern Rockies,British Columbia
 Compton—Stanstead,Quebec
 Coquitlam—Port Coquitlam,British Columbia
 Courtenay—Alberni,British Columbia
 Cowichan—Malahat—Langford,British Columbia
 Cumberland—Colchester,Nova Scotia
-Côte-Nord—Kawawachikamach—Nitassinan,Quebec
+Cypress Hills—Grasslands,Saskatchewan
 Côte-du-Sud—Rivière-du-Loup—Kataskomiq—Témiscouata,Quebec
+Côte-Nord—Kawawachikamach—Nitassinan,Quebec
 Dartmouth—Cole Harbour,Nova Scotia
+Dauphin—Swan River—Neepawa,Manitoba
 Davenport,Ontario
 Delta,British Columbia
 Desnethé—Missinippi—Churchill River,Saskatchewan
+Don Valley East,Ontario
 Don Valley North,Ontario
 Don Valley West,Ontario
 Dorval—Lachine—LaSalle,Quebec
 Drummond,Quebec
 Dufferin—Caledon,Ontario
+Durham,Ontario
 Edmonton Centre,Alberta
 Edmonton Gateway,Alberta
 Edmonton Griesbach,Alberta
 Edmonton Manning,Alberta
+Edmonton Mill Woods,Alberta
 Edmonton Northwest,Alberta
 Edmonton Riverbend,Alberta
 Edmonton Southeast,Alberta
 Edmonton Strathcona,Alberta
 Edmonton West,Alberta
+Edmonton—Wetaskiwin,Alberta
 Eglinton—Lawrence,Ontario
 Egmont,Prince Edward Island
+Elgin—Middlesex—London,Ontario
 Elgin—St. Thomas—London South,Ontario
 Elmwood—Transcona,Manitoba
 Esquimalt—Saanich—Sooke,British Columbia
@@ -110,37 +133,50 @@ Essex,Ontario
 Etobicoke Centre,Ontario
 Etobicoke North,Ontario
 Etobicoke—Lakeshore,Ontario
+Flamborough—Glanbrook,Ontario
 Flamborough—Glanbrook—Brant North,Ontario
 Fleetwood—Port Kells,British Columbia
 Foothills,Alberta
 Fort McMurray—Cold Lake,Alberta
+Fredericton,New Brunswick
 Fredericton—Oromocto,New Brunswick
 Fundy Royal,New Brunswick
+Gaspésie—Les Îles-de-la-Madeleine,Quebec
 Gaspésie—Les Îles-de-la-Madeleine—Listuguj,Quebec
 Gatineau,Quebec
+Glengarry—Prescott—Russell,Ontario
 Grande Prairie,Alberta
+Grande Prairie—Mackenzie,Alberta
 Guelph,Ontario
 Haldimand—Norfolk,Ontario
 Haliburton—Kawartha Lakes,Ontario
+Haliburton—Kawartha Lakes—Brock,Ontario
 Halifax,Nova Scotia
 Halifax West,Nova Scotia
 Hamilton Centre,Ontario
 Hamilton East—Stoney Creek,Ontario
 Hamilton Mountain,Ontario
 Hamilton West—Ancaster—Dundas,Ontario
+Hastings—Lennox and Addington,Ontario
 Hastings—Lennox and Addington—Tyendinaga,Ontario
+Hochelaga,Quebec
 Hochelaga—Rosemont-Est,Quebec
 Honoré-Mercier,Quebec
 Hull—Aylmer,Quebec
 Humber River—Black Creek,Ontario
 Huron—Bruce,Ontario
+Joliette,Quebec
 Joliette—Manawan,Quebec
 Jonquière,Quebec
 Kamloops—Shuswap—Central Rockies,British Columbia
+Kamloops—Thompson—Cariboo,British Columbia
 Kamloops—Thompson—Nicola,British Columbia
 Kanata,Ontario
+Kanata—Carleton,Ontario
 Kapuskasing—Timmins—Mushkegowuk,Ontario
 Kelowna,British Columbia
+Kelowna—Lake Country,British Columbia
+Kenora,Ontario
 Kenora—Kiiwetinoong,Ontario
 Kildonan—St. Paul,Manitoba
 Kingston and the Islands,Ontario
@@ -149,43 +185,54 @@ King—Vaughan,Ontario
 Kitchener Centre,Ontario
 Kitchener South—Hespeler,Ontario
 Kitchener—Conestoga,Ontario
+Kootenay—Columbia,British Columbia
 La Pointe-de-l'Île,Quebec
+La Prairie,Quebec
 La Prairie—Atateken,Quebec
-LaSalle—Émard—Verdun,Quebec
 Labrador,Newfoundland and Labrador
 Lac-Saint-Jean,Quebec
 Lac-Saint-Louis,Quebec
 Lakeland,Alberta
+Lambton—Kent—Middlesex,Ontario
 Lanark—Frontenac,Ontario
+Lanark—Frontenac—Kingston,Ontario
 Langley Township—Fraser Heights,British Columbia
+Langley—Aldergrove,British Columbia
+LaSalle—Émard—Verdun,Quebec
 Laurentides—Labelle,Quebec
 Laurier—Sainte-Marie,Quebec
 Laval—Les Îles,Quebec
 Leduc—Wetaskiwin,Alberta
+Leeds—Grenville—Thousand Islands and Rideau Lakes,Ontario
 Leeds—Grenville—Thousand Islands—Rideau Lakes,Ontario
 Les Pays-d'en-Haut,Quebec
 Lethbridge,Alberta
 London Centre,Ontario
+London North Centre,Ontario
 London West,Ontario
 London—Fanshawe,Ontario
 Long Range Mountains,Newfoundland and Labrador
 Longueuil—Charles-LeMoyne,Quebec
 Longueuil—Saint-Hubert,Quebec
 Louis-Hébert,Quebec
+Louis-Saint-Laurent,Quebec
 Louis-Saint-Laurent—Akiawenhrahk,Quebec
 Lévis—Lotbinière,Quebec
 Madawaska—Restigouche,New Brunswick
 Malpeque,Prince Edward Island
+Manicouagan,Quebec
 Marc-Aurèle-Fortin,Quebec
 Markham—Stouffville,Ontario
 Markham—Thornhill,Ontario
 Markham—Unionville,Ontario
 Medicine Hat—Cardston—Warner,Alberta
 Middlesex—London,Ontario
+Milton,Ontario
 Milton East—Halton Hills South,Ontario
 Mirabel,Quebec
 Miramichi—Grand Lake,New Brunswick
 Mission—Matsqui—Abbotsford,British Columbia
+Mission—Matsqui—Fraser Canyon,British Columbia
 Mississauga Centre,Ontario
 Mississauga East—Cooksville,Ontario
 Mississauga—Erin Mills,Ontario
@@ -193,29 +240,42 @@ Mississauga—Lakeshore,Ontario
 Mississauga—Malton,Ontario
 Mississauga—Streetsville,Ontario
 Moncton—Dieppe,New Brunswick
+Moncton—Riverview—Dieppe,New Brunswick
 Mont-Saint-Bruno—L'Acadie,Quebec
 Montarville,Quebec
 Montcalm,Quebec
+Montmagny—L'Islet—Kamouraska—Rivière-du-Loup,Quebec
 Montmorency—Charlevoix,Quebec
 Moose Jaw—Lake Centre—Lanigan,Saskatchewan
 Mount Royal,Quebec
 Mégantic—L'Érable—Lotbinière,Quebec
+Mégantic—L’Érable,Quebec
 Nanaimo—Ladysmith,British Columbia
 Nepean,Ontario
+New Brunswick Southwest,New Brunswick
 New Tecumseth—Gwillimbury,Ontario
+New Westminster—Burnaby,British Columbia
 New Westminster—Burnaby—Maillardville,British Columbia
 Newmarket—Aurora,Ontario
+Niagara Centre,Ontario
+Niagara Falls,Ontario
 Niagara Falls—Niagara-on-the-Lake,Ontario
 Niagara South,Ontario
 Niagara West,Ontario
+Nickel Belt,Ontario
 Nipissing—Timiskaming,Ontario
 North Island—Powell River,British Columbia
+North Okanagan—Shuswap,British Columbia
+North Vancouver,British Columbia
 North Vancouver—Capilano,British Columbia
 Northumberland—Clarke,Ontario
+Northumberland—Peterborough South,Ontario
 Northwest Territories,Northwest Territories
 Notre-Dame-de-Grâce—Westmount,Quebec
 Nunavut,Nunavut
+Oakville,Ontario
 Oakville East,Ontario
+Oakville North—Burlington,Ontario
 Oakville West,Ontario
 Okanagan Lake West—South Kelowna,British Columbia
 Orléans,Ontario
@@ -223,20 +283,25 @@ Oshawa,Ontario
 Ottawa Centre,Ontario
 Ottawa South,Ontario
 Ottawa West—Nepean,Ontario
+Ottawa—Vanier,Ontario
 Ottawa—Vanier—Gloucester,Ontario
 Outremont,Quebec
 Oxford,Ontario
 Papineau,Quebec
+Parkdale—High Park,Ontario
 Parkland,Alberta
 Parry Sound—Muskoka,Ontario
 Peace River—Westlock,Alberta
 Perth—Wellington,Ontario
 Peterborough,Ontario
+Peterborough—Kawartha,Ontario
 Pickering—Brooklin,Ontario
+Pickering—Uxbridge,Ontario
 Pierre-Boucher—Les Patriotes—Verchères,Quebec
 Pierrefonds—Dollard,Quebec
 Pitt Meadows—Maple Ridge,British Columbia
 Ponoka—Didsbury,Alberta
+Pontiac,Quebec
 Pontiac—Kitigan Zibi,Quebec
 Port Moody—Coquitlam,British Columbia
 Portage—Lisgar,Manitoba
@@ -245,18 +310,24 @@ Prescott—Russell—Cumberland,Ontario
 Prince Albert,Saskatchewan
 Prince George—Peace River—Northern Rockies,British Columbia
 Provencher,Manitoba
+Québec,Quebec
 Québec Centre,Quebec
 Red Deer,Alberta
+Red Deer—Lacombe,Alberta
+Red Deer—Mountain View,Alberta
 Regina—Lewvan,Saskatchewan
 Regina—Qu'Appelle,Saskatchewan
 Regina—Wascana,Saskatchewan
+Renfrew—Nipissing—Pembroke,Ontario
 Repentigny,Quebec
 Richmond Centre,British Columbia
 Richmond Centre—Marpole,British Columbia
 Richmond East—Steveston,British Columbia
+Richmond Hill,Ontario
 Richmond Hill South,Ontario
 Richmond—Arthabaska,Quebec
 Riding Mountain,Manitoba
+Rimouski-Neigette—Témiscouata—Les Basques,Quebec
 Rimouski—La Matapédia,Quebec
 Rivière-des-Mille-Îles,Quebec
 Rivière-du-Nord,Quebec
@@ -264,23 +335,33 @@ Rosemont—La Petite-Patrie,Quebec
 Saanich—Gulf Islands,British Columbia
 Sackville—Bedford—Preston,Nova Scotia
 Sackville—Preston—Chezzetcook,Nova Scotia
+Saint Boniface—Saint Vital,Manitoba
 Saint John—Kennebecasis,New Brunswick
+Saint John—Rothesay,New Brunswick
 Saint John—St. Croix,New Brunswick
+Saint-Hyacinthe—Bagot,Quebec
 Saint-Hyacinthe—Bagot—Acton,Quebec
 Saint-Jean,Quebec
 Saint-Laurent,Quebec
 Saint-Léonard—Saint-Michel,Quebec
 Saint-Maurice—Champlain,Quebec
+Salaberry—Suroît,Quebec
+Sarnia—Lambton,Ontario
 Sarnia—Lambton—Bkejwanong,Ontario
 Saskatoon South,Saskatchewan
 Saskatoon West,Saskatchewan
+Saskatoon—Grasswood,Saskatchewan
 Saskatoon—University,Saskatchewan
+Sault Ste. Marie,Ontario
 Sault Ste. Marie—Algoma,Ontario
+Scarborough Centre,Ontario
 Scarborough Centre—Don Valley East,Ontario
 Scarborough North,Ontario
 Scarborough Southwest,Ontario
 Scarborough—Agincourt,Ontario
+Scarborough—Guildwood,Ontario
 Scarborough—Guildwood—Rouge Park,Ontario
+Scarborough—Rouge Park,Ontario
 Scarborough—Woburn,Ontario
 Selkirk—Interlake—Eastman,Manitoba
 Shefford,Quebec
@@ -291,21 +372,29 @@ Simcoe—Grey,Ontario
 Similkameen—South Okanagan—West Kootenay,British Columbia
 Skeena—Bulkley Valley,British Columbia
 Souris—Moose Mountain,Saskatchewan
+South Okanagan—West Kootenay,British Columbia
 South Shore—St. Margarets,Nova Scotia
 South Surrey—White Rock,British Columbia
 Spadina—Fort York,Ontario
 Spadina—Harbourfront,Ontario
+St. Albert—Edmonton,Alberta
 St. Albert—Sturgeon River,Alberta
 St. Boniface—St. Vital,Manitoba
 St. Catharines,Ontario
 St. John's East,Newfoundland and Labrador
+St. John's South—Mount Pearl,Newfoundland and Labrador
+Steveston—Richmond East,British Columbia
 Stormont—Dundas—Glengarry,Ontario
+Stormont—Dundas—South Glengarry,Ontario
+Sturgeon River—Parkland,Alberta
 Sudbury,Ontario
 Sudbury East—Manitoulin—Nickel Belt,Ontario
 Surrey Centre,British Columbia
 Surrey Newton,British Columbia
+Surrey—Newton,British Columbia
 Swift Current—Grasslands—Kindersley,Saskatchewan
 Sydney—Glace Bay,Nova Scotia
+Sydney—Victoria,Nova Scotia
 Taiaiako'n—Parkdale—High Park,Ontario
 Terra Nova—The Peninsulas,Newfoundland and Labrador
 Terrebonne,Quebec
@@ -313,6 +402,7 @@ Thornhill,Ontario
 Thunder Bay—Rainy River,Ontario
 Thunder Bay—Superior North,Ontario
 Thérèse-De Blainville,Quebec
+Timmins—James Bay,Ontario
 Tobique—Mactaquac,New Brunswick
 Toronto Centre,Ontario
 Toronto—Danforth,Ontario
@@ -325,19 +415,24 @@ Vancouver Fraserview—South Burnaby,British Columbia
 Vancouver Granville,British Columbia
 Vancouver Kingsway,British Columbia
 Vancouver Quadra,British Columbia
+Vancouver South,British Columbia
 Vaudreuil,Quebec
+Vaudreuil—Soulanges,Quebec
 Vaughan—Woodbridge,Ontario
 Vernon—Lake Country—Monashee,British Columbia
 Victoria,British Columbia
-Ville-Marie—Le Sud-Ouest—Île-des-Sœurs,Quebec
 Ville-Marie—Le Sud-Ouest—Île-des-Soeurs,Quebec
+Ville-Marie—Le Sud-Ouest—Île-des-Sœurs,Quebec
 Vimy,Quebec
 Waterloo,Ontario
+Wellington—Halton Hills,Ontario
 Wellington—Halton Hills North,Ontario
+West Nova,Nova Scotia
 West Vancouver—Sunshine Coast—Sea to Sky Country,British Columbia
 Whitby,Ontario
 Willowdale,Ontario
 Windsor West,Ontario
+Windsor—Tecumseh,Ontario
 Windsor—Tecumseh—Lakeshore,Ontario
 Winnipeg Centre,Manitoba
 Winnipeg North,Manitoba
@@ -346,7 +441,9 @@ Winnipeg South Centre,Manitoba
 Winnipeg West,Manitoba
 Yellowhead,Alberta
 York Centre,Ontario
+York South—Weston,Ontario
 York South—Weston—Etobicoke,Ontario
 Yorkton—Melville,Saskatchewan
 York—Durham,Ontario
+York—Simcoe,Ontario
 Yukon,Yukon
