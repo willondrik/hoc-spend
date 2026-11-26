@@ -222,6 +222,84 @@ func (r *cachedPersonResolver) ensure(ctx context.Context, tx pgx.Tx, name types
 	return id, nil
 }
 
+// ensureMPTravellerPeople resolves the unique, non-empty traveller names for a
+// bounded MP subject transaction before travel rows are written. The query keeps
+// ensurePerson's exact-name lookup and advisory-lock behavior, while batching
+// network round trips for the many traveller records in historical quarters.
+func (r *cachedPersonResolver) ensureMPTravellerPeople(ctx context.Context, tx pgx.Tx, subjects []MPReportSubject) error {
+	names := mpTravellerPeople(subjects, r.ids)
+	if len(names) == 0 {
+		return nil
+	}
+
+	batch := &pgx.Batch{}
+	for _, name := range names {
+		batch.Queue(`
+WITH person_lock AS (
+    SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
+),
+existing_person AS (
+    SELECT id
+    FROM people, person_lock
+    WHERE first_name = $2 AND last_name = $3
+    ORDER BY id
+    LIMIT 1
+),
+inserted_person AS (
+    INSERT INTO people (first_name, last_name)
+    SELECT $2, $3
+    WHERE NOT EXISTS (SELECT 1 FROM existing_person)
+    RETURNING id
+)
+SELECT id FROM existing_person
+UNION ALL
+SELECT id FROM inserted_person`, personIdentity(name.FirstName, name.LastName), name.FirstName, name.LastName)
+	}
+
+	results := tx.SendBatch(ctx, batch)
+	for _, name := range names {
+		var id int64
+		if err := results.QueryRow().Scan(&id); err != nil {
+			_ = results.Close()
+			return fmt.Errorf("resolve MP traveller person %q %q: %w", name.FirstName, name.LastName, err)
+		}
+		r.ids[personCacheKey(name.FirstName, name.LastName)] = id
+	}
+	if err := results.Close(); err != nil {
+		return fmt.Errorf("close MP traveller person batch: %w", err)
+	}
+	return nil
+}
+
+func mpTravellerPeople(subjects []MPReportSubject, cached map[string]int64) []types.PersonName {
+	names := make([]types.PersonName, 0)
+	seen := make(map[string]struct{})
+	for _, subject := range subjects {
+		for _, expense := range subject.Expenses.TravelExpenses {
+			if expense == nil {
+				continue
+			}
+			for _, traveller := range expense.Travellers {
+				firstName := sourceText(traveller.Name.FirstName)
+				lastName := sourceText(traveller.Name.LastName)
+				if firstName == "" && lastName == "" {
+					continue
+				}
+				key := personCacheKey(firstName, lastName)
+				if _, exists := cached[key]; exists {
+					continue
+				}
+				if _, duplicate := seen[key]; duplicate {
+					continue
+				}
+				seen[key] = struct{}{}
+				names = append(names, types.PersonName{FirstName: firstName, LastName: lastName})
+			}
+		}
+	}
+	return names
+}
+
 func ensureOptionalPerson(ctx context.Context, tx pgx.Tx, name types.PersonName) (any, error) {
 	if sourceText(name.FirstName) == "" && sourceText(name.LastName) == "" {
 		return nil, nil

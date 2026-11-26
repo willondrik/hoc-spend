@@ -52,6 +52,24 @@ func TestCachedPersonResolverStartsWithCommittedPeopleOnly(t *testing.T) {
 	}
 }
 
+func TestMPTravellerPeopleCollectionPreservesExactSourceNames(t *testing.T) {
+	subjects := []MPReportSubject{{
+		Expenses: types.MPExpenses{TravelExpenses: []*types.TravelExpense{{
+			Travellers: []types.Traveller{
+				{Name: types.PersonName{FirstName: " Ada ", LastName: "Lovelace"}},
+				{Name: types.PersonName{FirstName: "ada", LastName: "Lovelace"}},
+				{Name: types.PersonName{FirstName: "", LastName: ""}},
+			},
+		}}},
+	}}
+
+	got := mpTravellerPeople(subjects, map[string]int64{personCacheKey("Ada", "Lovelace"): 1})
+	want := []types.PersonName{{FirstName: "ada", LastName: "Lovelace"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("mpTravellerPeople() = %#v, want %#v", got, want)
+	}
+}
+
 func TestPersonIdentityNormalizesCaseButCacheKeyDoesNot(t *testing.T) {
 	if got, want := personIdentity(" Ada ", "Lovelace"), personIdentity(" ada ", "lovelace"); got != want {
 		t.Fatalf("personIdentity() = %q, want normalized key %q", got, want)

@@ -101,14 +101,22 @@ func (l *Loader) LoadMPReportWithProgress(ctx context.Context, report types.Expe
 		}
 		batchCounts := loadCounts{}
 		people := newCachedPersonResolver(committedPeople)
-		for index := batchStart; index < batchEnd; index++ {
-			loaded, err := loadMPSubject(ctx, subjectTx, reportID, subjects[index], people)
-			if err != nil {
-				_ = subjectTx.Rollback(ctx)
-				return DetailLoadResult{}, err
-			}
-			batchCounts.add(loaded)
+		if err := people.ensureMPTravellerPeople(ctx, subjectTx, subjects[batchStart:batchEnd]); err != nil {
+			_ = subjectTx.Rollback(ctx)
+			return DetailLoadResult{}, err
 		}
+		subjectIDs, loadedHeaders, err := loadMPSubjectHeaders(ctx, subjectTx, reportID, subjects[batchStart:batchEnd])
+		if err != nil {
+			_ = subjectTx.Rollback(ctx)
+			return DetailLoadResult{}, err
+		}
+		batchCounts.add(loadedHeaders)
+		loadedExpenses, err := loadMPSubjectExpenses(ctx, subjectTx, subjectIDs, subjects[batchStart:batchEnd], people)
+		if err != nil {
+			_ = subjectTx.Rollback(ctx)
+			return DetailLoadResult{}, err
+		}
+		batchCounts.add(loadedExpenses)
 		if err := subjectTx.Commit(ctx); err != nil {
 			return DetailLoadResult{}, fmt.Errorf("commit MP subjects %d-%d/%d: %w", batchStart+1, batchEnd, len(subjects), err)
 		}
@@ -125,31 +133,51 @@ func (l *Loader) LoadMPReportWithProgress(ctx context.Context, report types.Expe
 	return detailResult(counts), nil
 }
 
-func loadMPSubject(ctx context.Context, tx pgx.Tx, reportID int64, subject MPReportSubject, people *cachedPersonResolver) (loadCounts, error) {
-	sourceIdentity := sourceText(subject.SourceIdentity)
-	if sourceIdentity == "" {
-		return loadCounts{}, fmt.Errorf("MP report subject source identity is required")
-	}
-	province := sourceText(subject.Province)
-	if province == "" {
-		return loadCounts{}, fmt.Errorf("MP report subject province is required for constituency %q", sourceText(subject.Summary.Constituency))
-	}
-	var mpID int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM mps WHERE source_identity = $1`, sourceIdentity).Scan(&mpID); err != nil {
-		if err == pgx.ErrNoRows {
-			return loadCounts{}, fmt.Errorf("MP source identity %q has not been loaded", sourceIdentity)
-		}
-		return loadCounts{}, fmt.Errorf("query MP source identity %q: %w", sourceIdentity, err)
+func loadMPSubjectHeaders(ctx context.Context, tx pgx.Tx, reportID int64, subjects []MPReportSubject) ([]int64, loadCounts, error) {
+	if len(subjects) == 0 {
+		return nil, loadCounts{}, nil
 	}
 
-	start, end, _, _ := sourceDateRange(subject.Summary.ReportingPeriod)
-	var affiliationID int64
-	var affiliationInserted bool
-	err := tx.QueryRow(ctx, `
-	INSERT INTO mp_affiliations (mp_id, constituency, caucus, province, effective_from, effective_to)
-	VALUES ($1, $2, $3, $4, $5, $6)
-	ON CONFLICT (mp_id, constituency, caucus) DO UPDATE SET
-	    province = EXCLUDED.province,
+	sourceIdentities := make([]string, len(subjects))
+	provinces := make([]string, len(subjects))
+	for index, subject := range subjects {
+		sourceIdentities[index] = sourceText(subject.SourceIdentity)
+		if sourceIdentities[index] == "" {
+			return nil, loadCounts{}, fmt.Errorf("MP report subject source identity is required")
+		}
+		provinces[index] = sourceText(subject.Province)
+		if provinces[index] == "" {
+			return nil, loadCounts{}, fmt.Errorf("MP report subject province is required for constituency %q", sourceText(subject.Summary.Constituency))
+		}
+	}
+
+	mpBatch := &pgx.Batch{}
+	for _, sourceIdentity := range sourceIdentities {
+		mpBatch.Queue(`SELECT id FROM mps WHERE source_identity = $1`, sourceIdentity)
+	}
+	mpResults := tx.SendBatch(ctx, mpBatch)
+	mpIDs := make([]int64, len(subjects))
+	for index, sourceIdentity := range sourceIdentities {
+		if err := mpResults.QueryRow().Scan(&mpIDs[index]); err != nil {
+			_ = mpResults.Close()
+			if err == pgx.ErrNoRows {
+				return nil, loadCounts{}, fmt.Errorf("MP source identity %q has not been loaded", sourceIdentity)
+			}
+			return nil, loadCounts{}, fmt.Errorf("query MP source identity %q: %w", sourceIdentity, err)
+		}
+	}
+	if err := mpResults.Close(); err != nil {
+		return nil, loadCounts{}, fmt.Errorf("close MP identity batch: %w", err)
+	}
+
+	affiliationBatch := &pgx.Batch{}
+	for index, subject := range subjects {
+		start, end, _, _ := sourceDateRange(subject.Summary.ReportingPeriod)
+		affiliationBatch.Queue(`
+INSERT INTO mp_affiliations (mp_id, constituency, caucus, province, effective_from, effective_to)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (mp_id, constituency, caucus) DO UPDATE SET
+    province = EXCLUDED.province,
     effective_from = CASE
         WHEN mp_affiliations.effective_from IS NULL THEN EXCLUDED.effective_from
         WHEN EXCLUDED.effective_from IS NULL THEN mp_affiliations.effective_from
@@ -160,15 +188,30 @@ func loadMPSubject(ctx context.Context, tx pgx.Tx, reportID int64, subject MPRep
         WHEN EXCLUDED.effective_to IS NULL THEN mp_affiliations.effective_to
         ELSE GREATEST(mp_affiliations.effective_to, EXCLUDED.effective_to)
     END,
-	    updated_at = CURRENT_TIMESTAMP
-	RETURNING id, (xmax = 0)`,
-		mpID, sourceText(subject.Summary.Constituency), sourceText(subject.Summary.Caucus), province, start, end).Scan(&affiliationID, &affiliationInserted)
-	if err != nil {
-		return loadCounts{}, fmt.Errorf("insert MP affiliation: %w", err)
+    updated_at = CURRENT_TIMESTAMP
+RETURNING id, (xmax = 0)`,
+			mpIDs[index], sourceText(subject.Summary.Constituency), sourceText(subject.Summary.Caucus), provinces[index], start, end)
 	}
-	var subjectID int64
-	var subjectInserted bool
-	err = tx.QueryRow(ctx, `
+	affiliationResults := tx.SendBatch(ctx, affiliationBatch)
+	affiliationIDs := make([]int64, len(subjects))
+	counts := loadCounts{Subjects: len(subjects)}
+	for index := range subjects {
+		var inserted bool
+		if err := affiliationResults.QueryRow().Scan(&affiliationIDs[index], &inserted); err != nil {
+			_ = affiliationResults.Close()
+			return nil, loadCounts{}, fmt.Errorf("insert MP affiliation: %w", err)
+		}
+		if !inserted {
+			counts.ExistingRows++
+		}
+	}
+	if err := affiliationResults.Close(); err != nil {
+		return nil, loadCounts{}, fmt.Errorf("close MP affiliation batch: %w", err)
+	}
+
+	subjectBatch := &pgx.Batch{}
+	for index, subject := range subjects {
+		subjectBatch.Queue(`
 INSERT INTO report_subjects (
     report_id, mp_affiliation_id, subject_kind, caucus, salaries, travel_total,
     hospitality_total, contract_total, source_url, travel_source_url,
@@ -190,86 +233,112 @@ ON CONFLICT (report_id, mp_affiliation_id) DO UPDATE SET
     hospitality_csv_url = EXCLUDED.hospitality_csv_url,
     contract_csv_url = EXCLUDED.contract_csv_url,
     updated_at = CURRENT_TIMESTAMP
-RETURNING id, (xmax = 0)`, reportID, affiliationID,
-		sourceText(subject.Summary.Caucus), subject.Summary.Salaries, subject.Summary.TravelExpenses.TotalAmount,
-		subject.Summary.HospitalityExpenses.TotalAmount, subject.Summary.ContractExpenses.TotalAmount,
-		sourceText(subject.Summary.URL), sourceText(subject.Expenses.TravelExpensesURL),
-		sourceText(subject.Expenses.HospitalityExpensesURL), sourceText(subject.Expenses.ContractExpensesURL),
-		sourceText(subject.Expenses.TravelExpensesCSVURL), sourceText(subject.Expenses.HospitalityExpensesCSVURL), sourceText(subject.Expenses.ContractExpensesCSVURL)).Scan(&subjectID, &subjectInserted)
-	if err != nil {
-		return loadCounts{}, fmt.Errorf("insert MP report subject: %w", err)
+RETURNING id, (xmax = 0)`, reportID, affiliationIDs[index],
+			sourceText(subject.Summary.Caucus), subject.Summary.Salaries, subject.Summary.TravelExpenses.TotalAmount,
+			subject.Summary.HospitalityExpenses.TotalAmount, subject.Summary.ContractExpenses.TotalAmount,
+			sourceText(subject.Summary.URL), sourceText(subject.Expenses.TravelExpensesURL),
+			sourceText(subject.Expenses.HospitalityExpensesURL), sourceText(subject.Expenses.ContractExpensesURL),
+			sourceText(subject.Expenses.TravelExpensesCSVURL), sourceText(subject.Expenses.HospitalityExpensesCSVURL), sourceText(subject.Expenses.ContractExpensesCSVURL))
 	}
-	counts := loadCounts{Subjects: 1}
-	if !affiliationInserted {
-		counts.ExistingRows++
+	subjectResults := tx.SendBatch(ctx, subjectBatch)
+	subjectIDs := make([]int64, len(subjects))
+	for index := range subjects {
+		var inserted bool
+		if err := subjectResults.QueryRow().Scan(&subjectIDs[index], &inserted); err != nil {
+			_ = subjectResults.Close()
+			return nil, loadCounts{}, fmt.Errorf("insert MP report subject: %w", err)
+		}
+		if !inserted {
+			counts.ExistingRows++
+		}
 	}
-	if !subjectInserted {
-		counts.ExistingRows++
+	if err := subjectResults.Close(); err != nil {
+		return nil, loadCounts{}, fmt.Errorf("close MP report subject batch: %w", err)
 	}
-	contractURL, err := expenseSourceURL(subject.Expenses.ContractExpensesURL, "MP contract expense")
-	if err != nil && len(subject.Expenses.ContractExpenses) > 0 {
-		return loadCounts{}, err
+	return subjectIDs, counts, nil
+}
+
+func loadMPSubjectExpenses(ctx context.Context, tx pgx.Tx, subjectIDs []int64, subjects []MPReportSubject, people *cachedPersonResolver) (loadCounts, error) {
+	if len(subjectIDs) != len(subjects) {
+		return loadCounts{}, fmt.Errorf("MP subject ID count %d does not match subject count %d", len(subjectIDs), len(subjects))
 	}
-	loadedContracts, err := loadMPContracts(ctx, tx, subjectID, contractURL, subject.Expenses.ContractExpenses)
+
+	counts := loadCounts{}
+	loadedContracts, err := loadMPContracts(ctx, tx, subjectIDs, subjects)
 	if err != nil {
 		return loadCounts{}, err
 	}
 	counts.add(loadedContracts)
-	hospitalityURL, err := expenseSourceURL(subject.Expenses.HospitalityExpensesURL, "MP hospitality expense")
-	if err != nil && len(subject.Expenses.HospitalityExpenses) > 0 {
-		return loadCounts{}, err
+	for index, subject := range subjects {
+		hospitalityURL, err := expenseSourceURL(subject.Expenses.HospitalityExpensesURL, "MP hospitality expense")
+		if err != nil && len(subject.Expenses.HospitalityExpenses) > 0 {
+			return loadCounts{}, err
+		}
+		loadedHospitality, err := loadMPHospitality(ctx, tx, subjectIDs[index], hospitalityURL, subject.Expenses.HospitalityExpenses)
+		if err != nil {
+			return loadCounts{}, err
+		}
+		counts.add(loadedHospitality)
+
+		travelURL, err := expenseSourceURL(subject.Expenses.TravelExpensesURL, "MP travel expense")
+		if err != nil && len(subject.Expenses.TravelExpenses) > 0 {
+			return loadCounts{}, err
+		}
+		loadedTravel, err := loadMPTravels(ctx, tx, subjectIDs[index], travelURL, subject.Expenses.TravelExpenses, people)
+		if err != nil {
+			return loadCounts{}, err
+		}
+		counts.add(loadedTravel)
 	}
-	loadedHospitality, err := loadMPHospitality(ctx, tx, subjectID, hospitalityURL, subject.Expenses.HospitalityExpenses)
-	if err != nil {
-		return loadCounts{}, err
-	}
-	counts.add(loadedHospitality)
-	travelURL, err := expenseSourceURL(subject.Expenses.TravelExpensesURL, "MP travel expense")
-	if err != nil && len(subject.Expenses.TravelExpenses) > 0 {
-		return loadCounts{}, err
-	}
-	loadedTravel, err := loadMPTravels(ctx, tx, subjectID, travelURL, subject.Expenses.TravelExpenses, people)
-	if err != nil {
-		return loadCounts{}, err
-	}
-	counts.add(loadedTravel)
 	return counts, nil
 }
 
-func loadMPContracts(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expenses []*types.ContractExpense) (loadCounts, error) {
-	if len(expenses) == 0 {
-		return loadCounts{}, nil
+func loadMPContracts(ctx context.Context, tx pgx.Tx, subjectIDs []int64, subjects []MPReportSubject) (loadCounts, error) {
+	if len(subjectIDs) != len(subjects) {
+		return loadCounts{}, fmt.Errorf("MP subject ID count %d does not match subject count %d", len(subjectIDs), len(subjects))
 	}
 
 	batch := &pgx.Batch{}
-	occurrences := make(map[string]int, len(expenses))
-	for _, expense := range expenses {
-		if expense == nil {
-			return loadCounts{}, fmt.Errorf("MP contract expense is nil")
+	counts := loadCounts{}
+	for subjectIndex, subject := range subjects {
+		sourceURL, err := expenseSourceURL(subject.Expenses.ContractExpensesURL, "MP contract expense")
+		if err != nil && len(subject.Expenses.ContractExpenses) > 0 {
+			return loadCounts{}, err
 		}
-		baseKey, err := sourceKey("mp-contract", *expense)
-		if err != nil {
-			return loadCounts{}, fmt.Errorf("create MP contract source key: %w", err)
-		}
-		occurrences[baseKey]++
-		key, err := occurrenceSourceKey(baseKey, occurrences[baseKey])
-		if err != nil {
-			return loadCounts{}, fmt.Errorf("create MP contract occurrence key: %w", err)
-		}
-		date, rawDate := sourceDate(expense.Date)
-		description := sourceText(expense.Description)
-		batch.Queue(`
+
+		occurrences := make(map[string]int, len(subject.Expenses.ContractExpenses))
+		for _, expense := range subject.Expenses.ContractExpenses {
+			if expense == nil {
+				return loadCounts{}, fmt.Errorf("MP contract expense is nil")
+			}
+			baseKey, err := sourceKey("mp-contract", *expense)
+			if err != nil {
+				return loadCounts{}, fmt.Errorf("create MP contract source key: %w", err)
+			}
+			occurrences[baseKey]++
+			key, err := occurrenceSourceKey(baseKey, occurrences[baseKey])
+			if err != nil {
+				return loadCounts{}, fmt.Errorf("create MP contract occurrence key: %w", err)
+			}
+			date, rawDate := sourceDate(expense.Date)
+			description := sourceText(expense.Description)
+			batch.Queue(`
 INSERT INTO mp_contract_expenses (report_subject_id, source_key, source_url, supplier, description, category, expense_date, source_date, total, is_refunded)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (report_subject_id, source_key) DO NOTHING`,
-			subjectID, key, sourceURL, sourceText(expense.Supplier), description, contractCategory(description), date, rawDate, expense.Total, expense.IsRefunded)
+				subjectIDs[subjectIndex], key, sourceURL, sourceText(expense.Supplier), description, contractCategory(description), date, rawDate, expense.Total, expense.IsRefunded)
+			counts.Expenses++
+		}
+	}
+	if batch.Len() == 0 {
+		return loadCounts{}, nil
 	}
 
 	results := tx.SendBatch(ctx, batch)
-	counts := loadCounts{Expenses: len(expenses)}
-	for range expenses {
+	for range batch.Len() {
 		tag, err := results.Exec()
 		if err != nil {
+			_ = results.Close()
 			return loadCounts{}, fmt.Errorf("insert MP contract: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
