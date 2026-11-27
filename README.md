@@ -155,6 +155,50 @@ ignored by Git.
 
 #### Incremental batch loading
 
+#### Routine disclosure updates
+
+The reporting-period key is `YYYY-QN`, where `YYYY` is the **start** of the
+House fiscal year, not its ending year. The House fiscal year runs from April 1
+through March 31. For example:
+
+- `2025-Q2` is July 1 through September 30, 2025 (the second quarter of
+  FY 2025-2026).
+- `2025-Q4` is January 1 through March 31, 2026 (the fourth quarter of
+  FY 2025-2026).
+- `2026-Q1` is April 1 through June 30, 2026 (the first quarter of
+  FY 2026-2027).
+
+For the normal recurring import after the House publishes new disclosures, run:
+
+```bash
+go run ./cmd/scraper -apply -audit
+```
+
+The command discovers the current MP, House Administration, and House Officer
+report indexes, compares each `(domain, fiscal_year, fiscal_quarter)` period
+with `disclosure_reports`, and loads only periods that are not already stored.
+Existing report headers and their detail rows are skipped. A newly encountered
+MP is added using its disclosure-backed source identity; an MP-inclusive run
+also refreshes matching current-MP profile metadata after report loading.
+
+By default, `-apply` loads at most **one new report per domain** (`-limit 1`).
+If the House has released multiple new periods since the previous import, use a
+larger bounded batch, for example:
+
+```bash
+go run ./cmd/scraper -apply -audit -limit 10
+```
+
+Use `-all` only for an intentional historical reprocessing operation, such as
+after fixing a parser or correcting an already-loaded source period:
+
+```bash
+go run ./cmd/scraper -apply -all -audit
+```
+
+`-all` re-fetches every currently discovered report, including periods already
+in the database, and ignores `-limit`. It is not the routine update command.
+
 `pkg/scraper/load` provides an additive loader for source identities already
 represented in the schema:
 
@@ -261,10 +305,11 @@ analysis, not an official House advertising-account total; broader
 
 The expected client/API payloads are documented in [`docs/frontend-data-contract.md`](./docs/frontend-data-contract.md).
 
-### Full scrape and reconciliation audit
+### Full historical reprocessing and reconciliation audit
 
-To re-fetch every discovered report in all three domains, load it idempotently,
-and print terminal reconciliation statistics, run:
+To intentionally re-fetch every currently discovered report in all three
+domains, load it idempotently, and print terminal reconciliation statistics,
+run:
 
 ```bash
 go run ./cmd/scraper -apply -all -audit

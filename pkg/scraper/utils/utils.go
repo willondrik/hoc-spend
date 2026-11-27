@@ -154,34 +154,16 @@ func ReportDates(text string) (types.DateRange, error) {
 	return formattedDateRange, nil
 }
 
-// ReportYear extracts the year from a date range
+// ReportYear returns the fiscal year starting within a House reporting period.
+// House fiscal years run from April 1 through March 31, and Public Ledger's
+// period IDs use the fiscal-year start (for example, 2025-Q2 is July through
+// September 2025 in FY 2025-2026). January through March therefore belong to
+// the preceding fiscal-year start.
 func ReportYear(dateRange types.DateRange) (int, error) {
-
-	// Handle empty date
-	if dateRange.StartDate == "" {
-		// Default to current year if date is empty
-		currentYear := time.Now().Year()
-		return currentYear, nil
+	if strings.TrimSpace(dateRange.StartDate) == "" {
+		return 0, fmt.Errorf("reporting period start date is required")
 	}
 
-	// Check if the date is in Postgres format
-	if IsPostgresDate(dateRange.StartDate) {
-		startDateSplit := strings.Split(dateRange.StartDate, "-")
-
-		if len(startDateSplit) >= 1 {
-			// Handle empty year part
-			yearStr := strings.TrimSpace(startDateSplit[0])
-
-			if yearStr != "" {
-				year, err := strconv.Atoi(yearStr)
-				if err == nil {
-					return year, nil
-				}
-			}
-		}
-	}
-
-	// If year cannot be extracted, try to parse it as a full date
 	for _, format := range []string{
 		"2006-01-02",
 		"January 2, 2006",
@@ -190,14 +172,14 @@ func ReportYear(dateRange types.DateRange) (int, error) {
 	} {
 		t, err := time.Parse(format, dateRange.StartDate)
 		if err == nil {
-			year := t.Year()
-			return year, nil
+			if t.Month() < time.April {
+				return t.Year() - 1, nil
+			}
+			return t.Year(), nil
 		}
 	}
 
-	// If all fails, use the current year
-	currentYear := time.Now().Year()
-	return currentYear, nil
+	return 0, fmt.Errorf("invalid reporting period start date %q", dateRange.StartDate)
 }
 
 // IsWaterCrossing checks if the trip between two cities involves crossing a body of water
