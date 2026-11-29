@@ -77,13 +77,14 @@ relationship to `people` through unique `person_id`.
 | Column group | Meaning |
 | --- | --- |
 | `source_identity` | Required, unique synthetic identity generated from normalized MP name and constituency. It is used to load historical MP reports safely. It is **not** a public URL. |
-| `profile_url` | Optional, unique canonical House member-page URL. It is populated only by current-MP profile enrichment. |
-| `province`, `avatar`, `email`, `website`, `hill_office`, `constituency_office`, `roles` | Latest profile attributes fetched from the current House member directory/profile page. `avatar` is raw image bytes; offices and roles are JSONB. |
+| `profile_url` | Optional, unique canonical House member-page URL. It is populated by a matched House profile enrichment. |
+| `is_former_member` | `true` only when a parsed House profile exposes its historical-information former-member banner. `false` means the banner was absent or the profile has not been parsed; it is not independent proof of current service. |
+| `province`, `avatar`, `email`, `website`, `hill_office`, `constituency_office`, `roles` | Latest profile attributes fetched from a House member profile page. `avatar` is raw image bytes; offices and roles are JSONB. |
 | timestamps | `updated_at` changes when profile enrichment updates the row. |
 
 Current House profiles are matched conservatively by normalized **name + current
 constituency**. Historical/former MPs may therefore retain a null `profile_url`
-and empty profile fields.
+and empty profile fields until an explicit historical-profile backfill is run.
 
 ### `mp_affiliations`
 

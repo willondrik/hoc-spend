@@ -159,6 +159,7 @@ type MPDetails struct {
 	Avatar         []byte
 	ProfileURL     string
 	SourceIdentity string
+	IsFormerMember bool
 }
 
 // MPDirectoryEntry is one current member listed in the House member directory.

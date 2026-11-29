@@ -22,15 +22,17 @@ type MPProfileLoadResult struct {
 // MPProfileEnrichmentResult reports a conservative update from the current
 // House member directory to a disclosure-backed MP identity.
 type MPProfileEnrichmentResult struct {
-	Updated   bool
-	Unmatched bool
-	Ambiguous bool
+	Updated      bool
+	FormerMember bool
+	Unmatched    bool
+	Ambiguous    bool
 }
 
-// EnrichMPProfile updates a disclosure-backed MP with current House profile
-// data only when its normalized name and constituency identify exactly one MP.
-// It writes the canonical public House URL to mps.profile_url while retaining
-// mps.source_identity as the internal historical disclosure key.
+// EnrichMPProfile updates a disclosure-backed MP with House profile data only
+// when its normalized name and constituency identify exactly one MP. It writes
+// the canonical public House URL to mps.profile_url while retaining
+// mps.source_identity as the internal historical disclosure key. A historical
+// profile's former-member flag is persisted with its available profile data.
 func (l *Loader) EnrichMPProfile(ctx context.Context, profile *types.MPDetails, constituency string) (MPProfileEnrichmentResult, error) {
 	result := MPProfileEnrichmentResult{}
 	if profile == nil {
@@ -107,13 +109,15 @@ SET province = $2,
     hill_office = $7::jsonb,
     constituency_office = $8::jsonb,
     roles = $9::jsonb,
+    is_former_member = $10,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = $1`, ids[0], strings.TrimSpace(profile.Province), profileURL, profile.Avatar,
 		strings.TrimSpace(profile.Contact.Email), strings.TrimSpace(profile.Contact.Website),
-		string(hillOffice), string(constituencyOffice), string(rolesJSON)); err != nil {
+		string(hillOffice), string(constituencyOffice), string(rolesJSON), profile.IsFormerMember); err != nil {
 		return result, fmt.Errorf("enrich MP profile: update profile: %w", err)
 	}
 	result.Updated = true
+	result.FormerMember = profile.IsFormerMember
 	return result, nil
 }
 
@@ -187,9 +191,9 @@ inserted_person AS (
 )
 INSERT INTO mps (
     person_id, province, profile_url, source_identity, avatar, email, website,
-    hill_office, constituency_office, roles
+    hill_office, constituency_office, roles, is_former_member
 )
-SELECT id, $3, NULL, $5, $4, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb
+SELECT id, $3, NULL, $5, $4, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11
 FROM inserted_person
 ON CONFLICT (source_identity) DO NOTHING`,
 			profile.Name.FirstName,
@@ -202,6 +206,7 @@ ON CONFLICT (source_identity) DO NOTHING`,
 			string(hillOffice),
 			string(constituencyOffice),
 			string(rolesJSON),
+			profile.IsFormerMember,
 		)
 	}
 

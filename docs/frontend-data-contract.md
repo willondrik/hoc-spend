@@ -371,6 +371,8 @@ interface MpContactInfo {
 
 interface MpProfileDetail {
   name: PersonName;
+  /** True only when the House profile explicitly identifies the person as a former MP. */
+  isFormerMember: boolean;
   province: string;
   contact: MpContactInfo;
   roles: string[];

@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS mps (
     province TEXT,
     profile_url TEXT,
     source_identity TEXT NOT NULL,
+    is_former_member BOOLEAN NOT NULL DEFAULT FALSE,
     avatar BYTEA,
     email TEXT,
     website TEXT,

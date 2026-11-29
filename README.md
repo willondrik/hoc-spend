@@ -64,7 +64,8 @@ pkg/scraper/utils/            Date, currency, name, city, supplier, and calculat
 The PostgreSQL bootstrap separates generic named participants from durable MP
 records. `people` stores source names and is used for travellers and officers;
 `mps` has a one-to-one link to `people` and owns the latest MP-only profile
-enrichment (profile URL, avatar, contact details, offices, and roles).
+enrichment (profile URL, avatar, contact details, offices, roles, and the House
+profile's explicit former-member status).
 `mp_affiliations` records each MP's historical riding, province/territory, and
 caucus combination, uniquely keyed by MP, riding, and caucus. MP quarterly
 `report_subjects` rows reference an affiliation, so every expense remains
@@ -277,6 +278,7 @@ and then [`db/009_add_csv_download_urls.sql`](./db/009_add_csv_download_urls.sql
 and then [`db/010_add_mp_source_identities.sql`](./db/010_add_mp_source_identities.sql)
 and then [`db/011_add_mp_affiliation_provinces.sql`](./db/011_add_mp_affiliation_provinces.sql)
 and then [`db/012_add_advertising_contract_category.sql`](./db/012_add_advertising_contract_category.sql)
+and then [`db/013_add_mp_former_member_status.sql`](./db/013_add_mp_former_member_status.sql)
 once before invoking the detail loaders. The latter adds the
 `report_subject_expense_reconciliation` view; it compares MP/Officer source
 summary totals with their individually disclosed detail-row totals. The prior

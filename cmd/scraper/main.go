@@ -547,7 +547,7 @@ func enrichMPProfiles(ctx context.Context, loader *load.Loader, service *extract
 		return fmt.Errorf("extract House MP directory entries: %w", err)
 	}
 
-	updated, unmatched, ambiguous, failed := 0, 0, 0, 0
+	updated, former, unmatched, ambiguous, failed := 0, 0, 0, 0, 0
 	for index, entry := range entries {
 		response, err := service.MpProfileByURL(entry.ProfileURL)
 		if err != nil {
@@ -572,19 +572,23 @@ func enrichMPProfiles(ctx context.Context, loader *load.Loader, service *extract
 			fmt.Printf("  MP profile load failed name=%q constituency=%q error=%v\n", strings.TrimSpace(entry.Name.FirstName+" "+entry.Name.LastName), entry.Constituency, err)
 			continue
 		}
-		switch {
-		case result.Updated:
+		if result.Updated {
 			updated++
+		}
+		if result.FormerMember {
+			former++
+		}
+		switch {
 		case result.Unmatched:
 			unmatched++
 		case result.Ambiguous:
 			ambiguous++
 		}
 		if (index+1)%25 == 0 || index+1 == len(entries) {
-			fmt.Printf("  enriched current MP profiles %d/%d updated=%d unmatched=%d ambiguous=%d failed=%d\n", index+1, len(entries), updated, unmatched, ambiguous, failed)
+			fmt.Printf("  enriched current MP profiles %d/%d updated=%d former=%d unmatched=%d ambiguous=%d failed=%d\n", index+1, len(entries), updated, former, unmatched, ambiguous, failed)
 		}
 	}
-	fmt.Printf("MP profile enrichment: discovered=%d updated=%d unmatched=%d ambiguous=%d failed=%d\n", len(entries), updated, unmatched, ambiguous, failed)
+	fmt.Printf("MP profile enrichment: discovered=%d updated=%d former=%d unmatched=%d ambiguous=%d failed=%d\n", len(entries), updated, former, unmatched, ambiguous, failed)
 	if failed > 0 {
 		return fmt.Errorf("MP profile enrichment completed with %d failed profile requests/parses", failed)
 	}

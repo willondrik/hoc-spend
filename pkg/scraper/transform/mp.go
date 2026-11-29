@@ -308,6 +308,7 @@ func GetProfileWithRequestManager(resp *http.Response, url string, rm *requests.
 
 	// Extract name
 	name = processName(doc)
+	isFormerMember := isFormerMember(doc)
 
 	tabCtn := doc.Find(".tab-content")
 	profile := doc.Find(".ce-mip-mp-profile-container")
@@ -315,7 +316,7 @@ func GetProfileWithRequestManager(resp *http.Response, url string, rm *requests.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		r, err := processRoles(tabCtn)
+		r, err := processRoles(tabCtn, !isFormerMember)
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Errorf("failed to process roles: %w", err))
@@ -378,7 +379,10 @@ func GetProfileWithRequestManager(resp *http.Response, url string, rm *requests.
 		// Set default values for any missing data
 		if roles == nil {
 			fmt.Println("[WARNING] Setting default roles due to error")
-			roles = []string{"Member of Parliament"}
+			roles = []string{}
+			if !isFormerMember {
+				roles = append(roles, "Member of Parliament")
+			}
 		}
 
 		if province == "" {
@@ -401,12 +405,13 @@ func GetProfileWithRequestManager(resp *http.Response, url string, rm *requests.
 	fmt.Println("-----------------")
 
 	return &types.MPDetails{
-		Name:       name,
-		Province:   province,
-		Contact:    contact,
-		Roles:      roles,
-		Avatar:     imgData,
-		ProfileURL: url,
+		Name:           name,
+		Province:       province,
+		Contact:        contact,
+		Roles:          roles,
+		Avatar:         imgData,
+		ProfileURL:     url,
+		IsFormerMember: isFormerMember,
 	}, nil
 }
 
@@ -666,7 +671,10 @@ func processImg(s *goquery.Selection, rm *requests.RequestManager) ([]byte, erro
 		return []byte{}, nil
 	}
 
-	url := fmt.Sprintf("https://www.ourcommons.ca%s", imgSrc)
+	url := strings.TrimSpace(imgSrc)
+	if strings.HasPrefix(url, "/") {
+		url = "https://www.ourcommons.ca" + url
+	}
 	resp, err := rm.Get(url)
 	if err != nil {
 		fmt.Printf("[WARNING] GET request failed for image: %v, using empty avatar\n", err)
@@ -752,9 +760,16 @@ func processProvince(s *goquery.Selection) (string, error) {
 	return province, nil
 }
 
-func processRoles(s *goquery.Selection) ([]string, error) {
+func isFormerMember(doc *goquery.Document) bool {
+	return doc != nil && doc.Find(".mip-mp-profile-former").Length() > 0
+}
+
+func processRoles(s *goquery.Selection, isCurrentMember bool) ([]string, error) {
 	fmt.Println("[PROCESSING ROLES]...")
-	roles := []string{"Member of Parliament"}
+	roles := make([]string, 0)
+	if isCurrentMember {
+		roles = append(roles, "Member of Parliament")
+	}
 	r := s.Find(".ce-mip-roles")
 	list := r.Find(".ce-mip-roles-list")
 
