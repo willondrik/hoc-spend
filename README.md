@@ -258,6 +258,35 @@ constituency** against an existing disclosure MP. It leaves former MPs and
 ambiguous matches untouched, and preserves the synthetic disclosure identity in
 `mps.source_identity`.
 
+To backfill former MPs whose disclosure-backed row still lacks a House profile
+URL, run the separate historical-profile pass:
+
+```bash
+go run ./cmd/scraper -enrich-former-mp-profiles
+```
+
+It queries the House search-box API for each unprofiled disclosure identity,
+considers only returned historical members, and persists a profile only when
+exactly one result has the same normalized name and one of that identity's
+historical constituencies. The selected profile updates the canonical URL,
+avatar, contact/profile fields, roles, and `is_former_member`; unmatched or
+ambiguous API results are left unchanged.
+
+The historical House API is rate-limited, so this pass is deliberately paced in
+small batches. To inspect unresolved identities without changing the database,
+write a CSV diagnostic report:
+
+```bash
+go run ./cmd/scraper -mp-profile-diagnostics /tmp/mp-profile-diagnostics.csv
+```
+
+For a single already-audited unresolved MP, use the database ID shown in that
+CSV rather than restarting a full historical pass:
+
+```bash
+go run ./cmd/scraper -enrich-former-mp-id 123
+```
+
 Most source detail rows receive a deterministic SHA-256 `source_key`, scoped
 to their parent report or subject. This protects against duplicate writes if a
 report is retried after an interruption. Administration hospitality retains its

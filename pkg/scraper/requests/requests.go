@@ -1,6 +1,8 @@
 package requests
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -41,8 +43,37 @@ func (r *RequestManager) SetRetryDelay(delay func(time.Duration)) {
 // Get fetches a URL and retries retryable non-success responses. The caller owns
 // the returned response body and must close it when finished reading it.
 func (r *RequestManager) Get(url string) (*http.Response, error) {
+	return r.do(http.MethodGet, url, nil, "")
+}
+
+// PostJSON posts a JSON document and retries retryable non-success responses.
+// The caller owns the returned response body and must close it when finished.
+func (r *RequestManager) PostJSON(url string, payload any) (*http.Response, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal JSON request %q: %w", url, err)
+	}
+	return r.do(http.MethodPost, url, body, "application/json")
+}
+
+func (r *RequestManager) do(method, url string, body []byte, contentType string) (*http.Response, error) {
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		resp, err := r.client.Get(url)
+		var requestBody *bytes.Reader
+		if body != nil {
+			requestBody = bytes.NewReader(body)
+		} else {
+			requestBody = bytes.NewReader(nil)
+		}
+		request, err := http.NewRequest(method, url, requestBody)
+		if err != nil {
+			return nil, fmt.Errorf("create request %q: %w", url, err)
+		}
+		if contentType != "" {
+			request.Header.Set("Content-Type", contentType)
+			request.Header.Set("Accept", "application/json")
+		}
+		request.Header.Set("User-Agent", "hoc-spend/1.0 (+https://github.com/willondrik/hoc-spend)")
+		resp, err := r.client.Do(request)
 		if err != nil {
 			if attempt == maxRetries-1 {
 				return nil, fmt.Errorf("request %q: failed after %d attempts: %w", url, maxRetries, err)

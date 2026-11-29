@@ -171,6 +171,23 @@ type MPDirectoryEntry struct {
 	ProfileURL   string
 }
 
+// MPProfileSearchEntry is one result returned from the House search-box API.
+// IsCurrent distinguishes serving members from historical member records.
+type MPProfileSearchEntry struct {
+	MPDirectoryEntry
+	IsCurrent bool
+}
+
+// MPProfileBackfillCandidate is a disclosure-backed MP whose canonical House
+// profile has not yet been discovered. Constituencies contains every riding
+// attached to the durable MP identity so historical House search results can be
+// matched conservatively.
+type MPProfileBackfillCandidate struct {
+	MPID           int64
+	Name           PersonName
+	Constituencies []string
+}
+
 type MPProfileURL struct {
 	FirstName string
 	LastName  string

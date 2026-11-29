@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -88,6 +89,90 @@ func (s *ExtractSvc) MpProfile(name types.PersonName) (*http.Response, error) {
 	}
 
 	return resp, nil
+}
+
+// SearchMPProfiles searches the House search-box API. The API supplies a
+// canonical member resource that is stable enough to construct a public profile
+// URL and separates serving from historical members.
+func (s *ExtractSvc) SearchMPProfiles(name types.PersonName) ([]types.MPProfileSearchEntry, error) {
+	searchText := strings.TrimSpace(stripHonorific(name.FirstName) + " " + name.LastName)
+	if searchText == "" {
+		return nil, fmt.Errorf("historical MP profile search requires a name")
+	}
+	response, err := s.rm.PostJSON("https://www.ourcommons.ca/Members/search/members", map[string]string{"searchText": searchText})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	var payload struct {
+		CurrentMembers []struct {
+			FirstName          string `json:"firstName"`
+			LastName           string `json:"lastName"`
+			ConstituencyNameEn string `json:"constituencyNameEn"`
+			MemberResource     string `json:"memberResource"`
+		} `json:"currentMembers"`
+		PastMembers []struct {
+			FirstName          string `json:"firstName"`
+			LastName           string `json:"lastName"`
+			ConstituencyNameEn string `json:"constituencyNameEn"`
+			MemberResource     string `json:"memberResource"`
+		} `json:"pastMembers"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("decode historical MP profile search: %w", err)
+	}
+	entries := make([]types.MPProfileSearchEntry, 0, len(payload.CurrentMembers)+len(payload.PastMembers))
+	appendMembers := func(members []struct {
+		FirstName          string `json:"firstName"`
+		LastName           string `json:"lastName"`
+		ConstituencyNameEn string `json:"constituencyNameEn"`
+		MemberResource     string `json:"memberResource"`
+	}, isCurrent bool) {
+		for _, member := range members {
+			resource := strings.Trim(strings.TrimSpace(member.MemberResource), "/")
+			if member.FirstName == "" || member.LastName == "" || member.ConstituencyNameEn == "" || resource == "" {
+				continue
+			}
+			entries = append(entries, types.MPProfileSearchEntry{
+				MPDirectoryEntry: types.MPDirectoryEntry{
+					Name:         types.PersonName{FirstName: strings.TrimSpace(member.FirstName), LastName: strings.TrimSpace(member.LastName)},
+					Constituency: strings.TrimSpace(member.ConstituencyNameEn),
+					ProfileURL:   "https://www.ourcommons.ca/Members/en/" + resource,
+				},
+				IsCurrent: isCurrent,
+			})
+		}
+	}
+	appendMembers(payload.CurrentMembers, true)
+	appendMembers(payload.PastMembers, false)
+	return entries, nil
+}
+
+func stripHonorific(value string) string {
+	value = strings.TrimSpace(value)
+	for _, prefix := range []string{"The Right Hon.", "Right Hon.", "The Hon.", "Hon.", "The Honourable", "Honourable", "The Honorable", "Honorable"} {
+		if len(value) > len(prefix) && strings.EqualFold(value[:len(prefix)], prefix) && value[len(prefix)] == ' ' {
+			return strings.TrimSpace(value[len(prefix):])
+		}
+	}
+	return value
+}
+
+// HistoricalMPProfiles searches the House search-box API and returns only past
+// member results.
+func (s *ExtractSvc) HistoricalMPProfiles(name types.PersonName) ([]types.MPDirectoryEntry, error) {
+	results, err := s.SearchMPProfiles(name)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]types.MPDirectoryEntry, 0, len(results))
+	for _, result := range results {
+		if !result.IsCurrent {
+			entries = append(entries, result.MPDirectoryEntry)
+		}
+	}
+	return entries, nil
 }
 
 // MpProfileByURL fetches an exact MP profile URL discovered from the member directory.

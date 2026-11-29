@@ -21,11 +21,17 @@ func TestRunOptionsValidate(t *testing.T) {
 		{name: "MP apply", opts: runOptions{domain: "mp", apply: true, limit: 1}, want: true},
 		{name: "all reports audit", opts: runOptions{domain: "all", apply: true, audit: true, allReports: true}, want: true},
 		{name: "MP profile enrichment", opts: runOptions{domain: "all", enrichMPProfiles: true, limit: 1}, want: true},
+		{name: "former MP profile enrichment", opts: runOptions{domain: "all", enrichFormerMPProfiles: true, limit: 1}, want: true},
+		{name: "single former MP profile enrichment", opts: runOptions{domain: "all", enrichFormerMPID: 42, limit: 1}, want: true},
+		{name: "MP profile diagnostics", opts: runOptions{domain: "all", mpProfileDiagnostics: "/tmp/diagnostics.csv", limit: 1}, want: true},
 		{name: "audit without apply", opts: runOptions{domain: "all", audit: true, limit: 1}},
 		{name: "negative limit", opts: runOptions{domain: "administration", limit: -1}},
 		{name: "incomplete period", opts: runOptions{domain: "administration", fiscalYear: 2026, limit: 1}},
 		{name: "invalid quarter", opts: runOptions{domain: "administration", fiscalYear: 2026, fiscalQuarter: 5, limit: 1}},
 		{name: "enrichment with apply", opts: runOptions{domain: "all", apply: true, enrichMPProfiles: true, limit: 1}},
+		{name: "former enrichment with current enrichment", opts: runOptions{domain: "all", enrichMPProfiles: true, enrichFormerMPProfiles: true, limit: 1}},
+		{name: "diagnostics with former enrichment", opts: runOptions{domain: "all", enrichFormerMPProfiles: true, mpProfileDiagnostics: "/tmp/diagnostics.csv", limit: 1}},
+		{name: "negative former MP ID", opts: runOptions{domain: "all", enrichFormerMPID: -1, limit: 1}},
 	}
 
 	for _, test := range tests {
@@ -38,6 +44,88 @@ func TestRunOptionsValidate(t *testing.T) {
 				t.Fatal("validate() error = nil, want error")
 			}
 		})
+	}
+}
+
+func TestNormalizeMPProfileMatchText(t *testing.T) {
+	tests := map[string]string{
+		"Hon. Élisabeth":       "élisabeth",
+		"Right Hon. Mark":      "mark",
+		"The Honourable Anita": "anita",
+		"St. John’s—East":      "st. john's-east",
+	}
+	for input, want := range tests {
+		if got := normalizeMPProfileMatchText(input); got != want {
+			t.Errorf("normalizeMPProfileMatchText(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestClassifyMPProfileMatches(t *testing.T) {
+	entry := types.MPDirectoryEntry{ProfileURL: "https://example.test/member"}
+	tests := []struct {
+		name        string
+		current     []types.MPDirectoryEntry
+		past        []types.MPDirectoryEntry
+		resultCount int
+		want        string
+	}{
+		{name: "eligible historical", past: []types.MPDirectoryEntry{entry}, resultCount: 1, want: "eligible_historical_match"},
+		{name: "ambiguous historical", past: []types.MPDirectoryEntry{entry, entry}, resultCount: 2, want: "ambiguous_historical_match"},
+		{name: "current only", current: []types.MPDirectoryEntry{entry}, resultCount: 1, want: "current_member_match_only"},
+		{name: "no API result", resultCount: 0, want: "no_house_search_result"},
+		{name: "nonmatching API result", resultCount: 1, want: "no_name_constituency_match"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := classifyMPProfileMatches(test.current, test.past, test.resultCount); got != test.want {
+				t.Fatalf("classifyMPProfileMatches() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestClassifyMPProfileSearch(t *testing.T) {
+	candidate := types.MPProfileBackfillCandidate{}
+	if got := classifyMPProfileSearch(candidate, nil, nil, 1, "unique_name_riding_change", 1); got != "unique_name_riding_change" {
+		t.Fatalf("classifyMPProfileSearch() = %q, want unique_name_riding_change", got)
+	}
+	if got := classifyMPProfileSearch(candidate, nil, nil, 2, "", 2); got != "ambiguous_exact_name_match" {
+		t.Fatalf("classifyMPProfileSearch() = %q, want ambiguous_exact_name_match", got)
+	}
+}
+
+func TestMatchHistoricalMPProfile(t *testing.T) {
+	candidate := types.MPProfileBackfillCandidate{
+		MPID:           42,
+		Name:           types.PersonName{FirstName: "Alain", LastName: "Therrien"},
+		Constituencies: []string{"La Prairie", "Example—Riding"},
+	}
+	match := types.MPDirectoryEntry{Name: types.PersonName{FirstName: "Alain", LastName: "Therrien"}, Constituency: "Example-Riding", ProfileURL: "https://example.test/alain"}
+
+	got, matchCount := matchHistoricalMPProfile(candidate, []types.MPDirectoryEntry{
+		{Name: types.PersonName{FirstName: "Other", LastName: "Person"}, Constituency: "La Prairie", ProfileURL: "https://example.test/other"},
+		match,
+	})
+	if matchCount != 1 || !reflect.DeepEqual(got, match) {
+		t.Fatalf("matchHistoricalMPProfile() = %#v, %d; want %#v, 1", got, matchCount, match)
+	}
+
+	if _, matchCount := matchHistoricalMPProfile(candidate, []types.MPDirectoryEntry{match, {Name: candidate.Name, Constituency: "La Prairie", ProfileURL: "https://example.test/duplicate"}}); matchCount != 2 {
+		t.Fatalf("multiple historical matches = %d, want 2", matchCount)
+	}
+}
+
+func TestMatchHouseMPProfileAllowsOneExactNameAfterRidingRename(t *testing.T) {
+	candidate := types.MPProfileBackfillCandidate{Name: types.PersonName{FirstName: "Dan", LastName: "Albas"}, Constituencies: []string{"Central Okanagan—Similkameen—Nicola"}}
+	entry := types.MPDirectoryEntry{Name: candidate.Name, Constituency: "Okanagan Lake West—South Kelowna", ProfileURL: "https://example.test/dan"}
+	got, kind, count := matchHouseMPProfile(candidate, []types.MPProfileSearchEntry{{MPDirectoryEntry: entry, IsCurrent: true}})
+	if count != 1 || kind != "unique_name_riding_change" || !reflect.DeepEqual(got, entry) {
+		t.Fatalf("matchHouseMPProfile() = %#v, %q, %d; want %#v, %q, 1", got, kind, count, entry, "unique_name_riding_change")
+	}
+
+	if _, _, count := matchHouseMPProfile(candidate, []types.MPProfileSearchEntry{{MPDirectoryEntry: entry}, {MPDirectoryEntry: types.MPDirectoryEntry{Name: candidate.Name, Constituency: "Other", ProfileURL: "https://example.test/other"}}}); count != 2 {
+		t.Fatalf("ambiguous exact-name matches = %d, want 2", count)
 	}
 }
 
@@ -78,6 +166,15 @@ func TestMPSourceIdentity(t *testing.T) {
 	}
 	if got != changedReportIdentity {
 		t.Fatalf("identity changed from %q to %q when only report metadata changed", got, changedReportIdentity)
+	}
+	honorific := base
+	honorific.Name.FirstName = "Hon. Jane"
+	honorificIdentity, err := mpSourceIdentity(honorific)
+	if err != nil {
+		t.Fatalf("mpSourceIdentity(honorific) error = %v", err)
+	}
+	if got != honorificIdentity {
+		t.Fatalf("identity changed from %q to %q for an honorific-only name change", got, honorificIdentity)
 	}
 }
 

@@ -82,13 +82,66 @@ LIMIT 2`, firstName, lastName, constituency)
 		return result, nil
 	}
 
+	if err := l.enrichMPProfileByID(ctx, ids[0], profile); err != nil {
+		return result, err
+	}
+	result.Updated = true
+	result.FormerMember = profile.IsFormerMember
+	return result, nil
+}
+
+// MPProfilesMissingPublicProfile returns the disclosure identities that need a
+// historical House profile lookup. Multiple report-era affiliations are retained
+// as candidate constituencies for conservative API-result matching.
+func (l *Loader) MPProfilesMissingPublicProfile(ctx context.Context) ([]types.MPProfileBackfillCandidate, error) {
+	rows, err := l.pool.Query(ctx, `
+SELECT mps.id, people.first_name, people.last_name,
+       array_agg(DISTINCT mp_affiliations.constituency ORDER BY mp_affiliations.constituency)
+FROM mps
+JOIN people ON people.id = mps.person_id
+JOIN mp_affiliations ON mp_affiliations.mp_id = mps.id
+WHERE mps.profile_url IS NULL
+GROUP BY mps.id, people.first_name, people.last_name
+ORDER BY people.last_name, people.first_name, mps.id`)
+	if err != nil {
+		return nil, fmt.Errorf("find MP profiles missing public URL: %w", err)
+	}
+	defer rows.Close()
+
+	candidates := make([]types.MPProfileBackfillCandidate, 0)
+	for rows.Next() {
+		var candidate types.MPProfileBackfillCandidate
+		if err := rows.Scan(&candidate.MPID, &candidate.Name.FirstName, &candidate.Name.LastName, &candidate.Constituencies); err != nil {
+			return nil, fmt.Errorf("scan MP profile backfill candidate: %w", err)
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read MP profile backfill candidates: %w", err)
+	}
+	return candidates, nil
+}
+
+// EnrichMPProfileByID persists a profile for an identity selected by a
+// conservative external discovery workflow.
+func (l *Loader) EnrichMPProfileByID(ctx context.Context, mpID int64, profile *types.MPDetails) error {
+	if mpID <= 0 {
+		return fmt.Errorf("enrich MP profile by ID: MP ID is required")
+	}
+	if profile == nil || strings.TrimSpace(profile.ProfileURL) == "" {
+		return fmt.Errorf("enrich MP profile by ID: public profile URL is required")
+	}
+	return l.enrichMPProfileByID(ctx, mpID, profile)
+}
+
+func (l *Loader) enrichMPProfileByID(ctx context.Context, mpID int64, profile *types.MPDetails) error {
 	hillOffice, err := json.Marshal(profile.Contact.HillOffice)
 	if err != nil {
-		return result, fmt.Errorf("enrich MP profile: marshal hill office: %w", err)
+		return fmt.Errorf("enrich MP profile: marshal hill office: %w", err)
 	}
 	constituencyOffice, err := json.Marshal(profile.Contact.ConstituencyOffice)
 	if err != nil {
-		return result, fmt.Errorf("enrich MP profile: marshal constituency office: %w", err)
+		return fmt.Errorf("enrich MP profile: marshal constituency office: %w", err)
 	}
 	roles := profile.Roles
 	if roles == nil {
@@ -96,7 +149,7 @@ LIMIT 2`, firstName, lastName, constituency)
 	}
 	rolesJSON, err := json.Marshal(roles)
 	if err != nil {
-		return result, fmt.Errorf("enrich MP profile: marshal roles: %w", err)
+		return fmt.Errorf("enrich MP profile: marshal roles: %w", err)
 	}
 
 	if _, err := l.pool.Exec(ctx, `
@@ -111,14 +164,12 @@ SET province = $2,
     roles = $9::jsonb,
     is_former_member = $10,
     updated_at = CURRENT_TIMESTAMP
-WHERE id = $1`, ids[0], strings.TrimSpace(profile.Province), profileURL, profile.Avatar,
+WHERE id = $1`, mpID, strings.TrimSpace(profile.Province), strings.TrimSpace(profile.ProfileURL), profile.Avatar,
 		strings.TrimSpace(profile.Contact.Email), strings.TrimSpace(profile.Contact.Website),
 		string(hillOffice), string(constituencyOffice), string(rolesJSON), profile.IsFormerMember); err != nil {
-		return result, fmt.Errorf("enrich MP profile: update profile: %w", err)
+		return fmt.Errorf("enrich MP profile: update profile: %w", err)
 	}
-	result.Updated = true
-	result.FormerMember = profile.IsFormerMember
-	return result, nil
+	return nil
 }
 
 // InsertNewMPProfiles writes only profiles whose non-empty SourceIdentity is

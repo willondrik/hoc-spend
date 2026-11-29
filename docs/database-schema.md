@@ -85,6 +85,10 @@ relationship to `people` through unique `person_id`.
 Current House profiles are matched conservatively by normalized **name + current
 constituency**. Historical/former MPs may therefore retain a null `profile_url`
 and empty profile fields until an explicit historical-profile backfill is run.
+The scraper's `-enrich-former-mp-profiles` pass uses the House search-box API,
+then requires exactly one historical result with matching normalized name and a
+constituency already attached to the disclosure identity before it saves that
+profile.
 
 ### `mp_affiliations`
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -35,47 +36,61 @@ type discovery struct {
 }
 
 type runOptions struct {
-	domain           string
-	apply            bool
-	audit            bool
-	enrichMPProfiles bool
-	allReports       bool
-	limit            int
-	fiscalYear       int
-	fiscalQuarter    int
+	domain                 string
+	apply                  bool
+	audit                  bool
+	enrichMPProfiles       bool
+	enrichFormerMPProfiles bool
+	enrichFormerMPID       int64
+	mpProfileDiagnostics   string
+	allReports             bool
+	limit                  int
+	fiscalYear             int
+	fiscalQuarter          int
 }
 
-const mpDetailWorkers = 12
+const (
+	mpDetailWorkers            = 12
+	houseMemberSearchInterval  = 750 * time.Millisecond
+	houseMemberSearchBatchSize = 40
+	houseMemberSearchCooldown  = time.Minute
+)
 
 func main() {
 	var (
-		domain               = flag.String("domain", "all", "report domain to inspect: all, mp, administration, or officer")
-		apply                = flag.Bool("apply", false, "fetch, parse, and load new reports")
-		audit                = flag.Bool("audit", false, "verify parsed and persisted category totals; requires -apply")
-		enrichMPProfilesFlag = flag.Bool("enrich-mp-profiles", false, "rerun current House MP profile enrichment without loading disclosure reports")
-		allReports           = flag.Bool("all", false, "with -apply, process discovered reports including existing reports; ignores -limit")
-		limit                = flag.Int("limit", 1, "maximum new reports to load with -apply; zero loads none")
-		fiscalYear           = flag.Int("fiscal-year", 0, "optional fiscal year filter; requires -fiscal-quarter")
-		fiscalQuarter        = flag.Int("fiscal-quarter", 0, "optional fiscal quarter filter (1-4); requires -fiscal-year")
+		domain                     = flag.String("domain", "all", "report domain to inspect: all, mp, administration, or officer")
+		apply                      = flag.Bool("apply", false, "fetch, parse, and load new reports")
+		audit                      = flag.Bool("audit", false, "verify parsed and persisted category totals; requires -apply")
+		enrichMPProfilesFlag       = flag.Bool("enrich-mp-profiles", false, "rerun current House MP profile enrichment without loading disclosure reports")
+		enrichFormerMPProfilesFlag = flag.Bool("enrich-former-mp-profiles", false, "backfill former MP House profiles for disclosure identities without a public profile URL")
+		enrichFormerMPIDFlag       = flag.Int64("enrich-former-mp-id", 0, "backfill one disclosure MP by ID using the historical House search API")
+		mpProfileDiagnosticsFlag   = flag.String("mp-profile-diagnostics", "", "write CSV diagnostics for MPs without a House profile URL")
+		allReports                 = flag.Bool("all", false, "with -apply, process discovered reports including existing reports; ignores -limit")
+		limit                      = flag.Int("limit", 1, "maximum new reports to load with -apply; zero loads none")
+		fiscalYear                 = flag.Int("fiscal-year", 0, "optional fiscal year filter; requires -fiscal-quarter")
+		fiscalQuarter              = flag.Int("fiscal-quarter", 0, "optional fiscal quarter filter (1-4); requires -fiscal-year")
 	)
 	flag.Parse()
 
 	opts := runOptions{
-		domain:           *domain,
-		apply:            *apply,
-		audit:            *audit,
-		enrichMPProfiles: *enrichMPProfilesFlag,
-		allReports:       *allReports,
-		limit:            *limit,
-		fiscalYear:       *fiscalYear,
-		fiscalQuarter:    *fiscalQuarter,
+		domain:                 *domain,
+		apply:                  *apply,
+		audit:                  *audit,
+		enrichMPProfiles:       *enrichMPProfilesFlag,
+		enrichFormerMPProfiles: *enrichFormerMPProfilesFlag,
+		enrichFormerMPID:       *enrichFormerMPIDFlag,
+		mpProfileDiagnostics:   *mpProfileDiagnosticsFlag,
+		allReports:             *allReports,
+		limit:                  *limit,
+		fiscalYear:             *fiscalYear,
+		fiscalQuarter:          *fiscalQuarter,
 	}
 	if err := opts.validate(); err != nil {
 		log.Fatal(err)
 	}
 
 	timeout := 2 * time.Minute
-	if opts.apply || opts.enrichMPProfiles {
+	if opts.apply || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" {
 		timeout = 2 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -94,6 +109,24 @@ func main() {
 	service := extract.NewSvc(requests.NewRequestManager())
 	if opts.enrichMPProfiles {
 		if err := enrichMPProfiles(ctx, loader, service); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if opts.enrichFormerMPProfiles {
+		if err := enrichFormerMPProfiles(ctx, loader, service); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if opts.enrichFormerMPID != 0 {
+		if err := enrichFormerMPProfileByID(ctx, loader, service, opts.enrichFormerMPID); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if opts.mpProfileDiagnostics != "" {
+		if err := diagnoseMPProfileMatches(ctx, loader, service, opts.mpProfileDiagnostics); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -133,8 +166,20 @@ func (opts runOptions) validate() error {
 	if opts.audit && !opts.apply {
 		return fmt.Errorf("-audit requires -apply so persisted data can be verified")
 	}
-	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
+	}
+	if opts.enrichFormerMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+		return fmt.Errorf("-enrich-former-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
+	}
+	if opts.enrichFormerMPID < 0 {
+		return fmt.Errorf("-enrich-former-mp-id must be greater than zero")
+	}
+	if opts.enrichFormerMPID != 0 && (opts.apply || opts.audit || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+		return fmt.Errorf("-enrich-former-mp-id cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
+	}
+	if opts.mpProfileDiagnostics != "" && (opts.apply || opts.audit || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+		return fmt.Errorf("-mp-profile-diagnostics cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
 	if (opts.fiscalYear == 0) != (opts.fiscalQuarter == 0) {
 		return fmt.Errorf("-fiscal-year and -fiscal-quarter must be supplied together")
@@ -595,6 +640,314 @@ func enrichMPProfiles(ctx context.Context, loader *load.Loader, service *extract
 	return nil
 }
 
+func enrichFormerMPProfiles(ctx context.Context, loader *load.Loader, service *extract.ExtractSvc) error {
+	candidates, err := loader.MPProfilesMissingPublicProfile(ctx)
+	if err != nil {
+		return fmt.Errorf("find former MP profile backfill candidates: %w", err)
+	}
+
+	updated, former, noMatch, ambiguous, failed := 0, 0, 0, 0, 0
+	for index, candidate := range candidates {
+		if err := waitForHouseMemberSearch(ctx, index); err != nil {
+			return err
+		}
+		results, searchErr := service.SearchMPProfiles(candidate.Name)
+		if searchErr != nil {
+			failed++
+			fmt.Printf("  former MP profile search failed name=%q error=%v\n", displayMPName(candidate.Name), searchErr)
+			continue
+		}
+		entry, matchKind, matchCount := matchHouseMPProfile(candidate, results)
+		if matchCount != 1 {
+			if matchCount > 1 {
+				ambiguous++
+			} else {
+				noMatch++
+			}
+			continue
+		}
+
+		response, fetchErr := service.MpProfileByURL(entry.ProfileURL)
+		if fetchErr != nil {
+			failed++
+			fmt.Printf("  former MP profile fetch failed name=%q url=%s error=%v\n", displayMPName(candidate.Name), entry.ProfileURL, fetchErr)
+			continue
+		}
+		profile, parseErr := transform.GetProfile(response, entry.ProfileURL)
+		closeErr := response.Body.Close()
+		if parseErr != nil || closeErr != nil {
+			failed++
+			fmt.Printf("  former MP profile parse failed name=%q url=%s error=%v\n", displayMPName(candidate.Name), entry.ProfileURL, errors.Join(parseErr, closeErr))
+			continue
+		}
+		if err := loader.EnrichMPProfileByID(ctx, candidate.MPID, profile); err != nil {
+			failed++
+			fmt.Printf("  former MP profile load failed name=%q url=%s error=%v\n", displayMPName(candidate.Name), entry.ProfileURL, err)
+			continue
+		}
+		updated++
+		if profile.IsFormerMember {
+			former++
+		}
+		if (index+1)%25 == 0 || index+1 == len(candidates) {
+			fmt.Printf("  enriched missing MP profiles %d/%d updated=%d former=%d no-match=%d ambiguous=%d failed=%d last-match=%s\n", index+1, len(candidates), updated, former, noMatch, ambiguous, failed, matchKind)
+		}
+	}
+	fmt.Printf("Missing MP profile enrichment: candidates=%d updated=%d former=%d no-match=%d ambiguous=%d failed=%d\n", len(candidates), updated, former, noMatch, ambiguous, failed)
+	if failed > 0 {
+		return fmt.Errorf("former MP profile enrichment completed with %d failed profile requests/parses", failed)
+	}
+	return nil
+}
+
+func enrichFormerMPProfileByID(ctx context.Context, loader *load.Loader, service *extract.ExtractSvc, mpID int64) error {
+	candidates, err := loader.MPProfilesMissingPublicProfile(ctx)
+	if err != nil {
+		return fmt.Errorf("find former MP profile backfill candidate: %w", err)
+	}
+	for _, candidate := range candidates {
+		if candidate.MPID != mpID {
+			continue
+		}
+		results, err := service.SearchMPProfiles(candidate.Name)
+		if err != nil {
+			return fmt.Errorf("search former MP profile %d: %w", mpID, err)
+		}
+		entry, _, matches := matchHouseMPProfile(candidate, results)
+		if matches != 1 {
+			return fmt.Errorf("former MP profile %d has %d eligible historical matches", mpID, matches)
+		}
+		response, err := service.MpProfileByURL(entry.ProfileURL)
+		if err != nil {
+			return fmt.Errorf("fetch former MP profile %d: %w", mpID, err)
+		}
+		profile, parseErr := transform.GetProfile(response, entry.ProfileURL)
+		closeErr := response.Body.Close()
+		if parseErr != nil || closeErr != nil {
+			return fmt.Errorf("parse former MP profile %d: %w", mpID, errors.Join(parseErr, closeErr))
+		}
+		if err := loader.EnrichMPProfileByID(ctx, candidate.MPID, profile); err != nil {
+			return fmt.Errorf("save former MP profile %d: %w", mpID, err)
+		}
+		fmt.Printf("Former MP profile enrichment: mp_id=%d name=%q url=%s former=%t\n", mpID, displayMPName(candidate.Name), entry.ProfileURL, profile.IsFormerMember)
+		return nil
+	}
+	return fmt.Errorf("former MP profile %d is not missing a public profile URL", mpID)
+}
+
+func diagnoseMPProfileMatches(ctx context.Context, loader *load.Loader, service *extract.ExtractSvc, outputPath string) error {
+	outputPath = strings.TrimSpace(outputPath)
+	if outputPath == "" {
+		return fmt.Errorf("MP profile diagnostics output path is required")
+	}
+	candidates, err := loader.MPProfilesMissingPublicProfile(ctx)
+	if err != nil {
+		return fmt.Errorf("find MP profile diagnostic candidates: %w", err)
+	}
+	file, err := os.Create(outputPath)
+	if err != nil {
+		return fmt.Errorf("create MP profile diagnostics CSV %q: %w", outputPath, err)
+	}
+	defer file.Close()
+	writer := csv.NewWriter(file)
+	defer writer.Flush()
+	if err := writer.Write([]string{"mp_id", "first_name", "last_name", "constituencies", "classification", "current_matches", "past_matches", "search_results"}); err != nil {
+		return fmt.Errorf("write MP profile diagnostics header: %w", err)
+	}
+
+	counts := make(map[string]int)
+	for index, candidate := range candidates {
+		if err := waitForHouseMemberSearch(ctx, index); err != nil {
+			return err
+		}
+		results, searchErr := service.SearchMPProfiles(candidate.Name)
+		classification := ""
+		currentMatches, pastMatches, serializedResults := []types.MPDirectoryEntry{}, []types.MPDirectoryEntry{}, ""
+		if searchErr != nil {
+			classification = "search_error: " + searchErr.Error()
+		} else {
+			currentMatches, pastMatches = matchingMPProfileSearchEntries(candidate, results)
+			_, matchKind, matchCount := matchHouseMPProfile(candidate, results)
+			classification = classifyMPProfileSearch(candidate, currentMatches, pastMatches, len(results), matchKind, matchCount)
+			serializedResults = serializeMPProfileSearchEntries(results)
+		}
+		counts[classification]++
+		if err := writer.Write([]string{
+			fmt.Sprintf("%d", candidate.MPID),
+			candidate.Name.FirstName,
+			candidate.Name.LastName,
+			strings.Join(candidate.Constituencies, " | "),
+			classification,
+			serializeMPDirectoryEntries(currentMatches),
+			serializeMPDirectoryEntries(pastMatches),
+			serializedResults,
+		}); err != nil {
+			return fmt.Errorf("write MP profile diagnostics row: %w", err)
+		}
+		if (index+1)%25 == 0 || index+1 == len(candidates) {
+			fmt.Printf("  diagnosed MP profiles %d/%d\n", index+1, len(candidates))
+		}
+	}
+	if err := writer.Error(); err != nil {
+		return fmt.Errorf("flush MP profile diagnostics CSV: %w", err)
+	}
+	fmt.Printf("MP profile diagnostics: candidates=%d output=%s classifications=%v\n", len(candidates), outputPath, counts)
+	return nil
+}
+
+func classifyMPProfileSearch(candidate types.MPProfileBackfillCandidate, current, past []types.MPDirectoryEntry, resultCount int, matchKind string, matchCount int) string {
+	if matchCount == 1 {
+		return matchKind
+	}
+	if matchCount > 1 {
+		return "ambiguous_exact_name_match"
+	}
+	return classifyMPProfileMatches(current, past, resultCount)
+}
+
+func waitForHouseMemberSearch(ctx context.Context, completed int) error {
+	if completed == 0 {
+		return nil
+	}
+	delay := houseMemberSearchInterval
+	if completed%houseMemberSearchBatchSize == 0 {
+		delay = houseMemberSearchCooldown
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
+	}
+}
+
+func matchHistoricalMPProfile(candidate types.MPProfileBackfillCandidate, entries []types.MPDirectoryEntry) (types.MPDirectoryEntry, int) {
+	matches := make([]types.MPDirectoryEntry, 0, 1)
+	for _, entry := range entries {
+		if !sameMPName(candidate.Name, entry.Name) || !containsConstituency(candidate.Constituencies, entry.Constituency) {
+			continue
+		}
+		matches = append(matches, entry)
+	}
+	if len(matches) != 1 {
+		return types.MPDirectoryEntry{}, len(matches)
+	}
+	return matches[0], 1
+}
+
+// matchHouseMPProfile first prefers the original strict name-and-constituency
+// match. If redistribution renamed the riding, it can still identify a profile
+// only when the House API returns exactly one exact normalized-name result.
+func matchHouseMPProfile(candidate types.MPProfileBackfillCandidate, results []types.MPProfileSearchEntry) (types.MPDirectoryEntry, string, int) {
+	entries := make([]types.MPDirectoryEntry, 0, len(results))
+	for _, result := range results {
+		entries = append(entries, result.MPDirectoryEntry)
+	}
+	if entry, count := matchHistoricalMPProfile(candidate, entries); count != 0 {
+		return entry, "name_and_constituency", count
+	}
+	nameMatches := make([]types.MPDirectoryEntry, 0, 1)
+	seenURLs := make(map[string]struct{})
+	for _, entry := range entries {
+		if !sameMPName(candidate.Name, entry.Name) {
+			continue
+		}
+		if _, exists := seenURLs[entry.ProfileURL]; exists {
+			continue
+		}
+		seenURLs[entry.ProfileURL] = struct{}{}
+		nameMatches = append(nameMatches, entry)
+	}
+	if len(nameMatches) != 1 {
+		return types.MPDirectoryEntry{}, "", len(nameMatches)
+	}
+	return nameMatches[0], "unique_name_riding_change", 1
+}
+
+func matchingMPProfileSearchEntries(candidate types.MPProfileBackfillCandidate, results []types.MPProfileSearchEntry) (current, past []types.MPDirectoryEntry) {
+	for _, result := range results {
+		entry := result.MPDirectoryEntry
+		if !sameMPName(candidate.Name, entry.Name) || !containsConstituency(candidate.Constituencies, entry.Constituency) {
+			continue
+		}
+		if result.IsCurrent {
+			current = append(current, entry)
+		} else {
+			past = append(past, entry)
+		}
+	}
+	return current, past
+}
+
+func classifyMPProfileMatches(current, past []types.MPDirectoryEntry, resultCount int) string {
+	switch {
+	case len(past) == 1:
+		return "eligible_historical_match"
+	case len(past) > 1:
+		return "ambiguous_historical_match"
+	case len(current) == 1:
+		return "current_member_match_only"
+	case len(current) > 1:
+		return "ambiguous_current_member_match"
+	case resultCount == 0:
+		return "no_house_search_result"
+	default:
+		return "no_name_constituency_match"
+	}
+}
+
+func serializeMPDirectoryEntries(entries []types.MPDirectoryEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		parts = append(parts, strings.Join([]string{displayMPName(entry.Name), entry.Constituency, entry.ProfileURL}, " :: "))
+	}
+	return strings.Join(parts, " || ")
+}
+
+func serializeMPProfileSearchEntries(entries []types.MPProfileSearchEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		memberType := "past"
+		if entry.IsCurrent {
+			memberType = "current"
+		}
+		parts = append(parts, memberType+" :: "+serializeMPDirectoryEntries([]types.MPDirectoryEntry{entry.MPDirectoryEntry}))
+	}
+	return strings.Join(parts, " || ")
+}
+
+func sameMPName(left, right types.PersonName) bool {
+	return normalizeMPProfileMatchText(left.FirstName) == normalizeMPProfileMatchText(right.FirstName) &&
+		normalizeMPProfileMatchText(left.LastName) == normalizeMPProfileMatchText(right.LastName)
+}
+
+func containsConstituency(constituencies []string, want string) bool {
+	want = normalizeMPProfileMatchText(want)
+	for _, constituency := range constituencies {
+		if normalizeMPProfileMatchText(constituency) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeMPProfileMatchText(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for _, prefix := range []string{"the right hon.", "right hon.", "the hon.", "hon.", "the honourable", "honourable", "the honorable", "honorable"} {
+		if strings.HasPrefix(value, prefix+" ") {
+			value = strings.TrimSpace(strings.TrimPrefix(value, prefix))
+			break
+		}
+	}
+	replacer := strings.NewReplacer("—", "-", "–", "-", "’", "'", "`", "'")
+	value = replacer.Replace(value)
+	return strings.Join(strings.Fields(value), " ")
+}
+
+func displayMPName(name types.PersonName) string {
+	return strings.TrimSpace(name.FirstName + " " + name.LastName)
+}
+
 func mpCategory[T any](service *extract.ExtractSvc, sourceURL string, parse func(*goquery.Document) ([]T, error)) ([]T, error) {
 	sourceURL = strings.TrimSpace(sourceURL)
 	if sourceURL == "" {
@@ -623,7 +976,7 @@ func mpCategory[T any](service *extract.ExtractSvc, sourceURL string, parse func
 }
 
 func mpSourceIdentity(summary types.MPExpenseSummary) (string, error) {
-	first := strings.ToLower(strings.TrimSpace(summary.Name.FirstName))
+	first := normalizeMPIdentityFirstName(summary.Name.FirstName)
 	last := strings.ToLower(strings.TrimSpace(summary.Name.LastName))
 	riding := strings.ToLower(strings.TrimSpace(summary.Constituency))
 	if first == "" && last == "" {
@@ -640,6 +993,16 @@ func mpSourceIdentity(summary types.MPExpenseSummary) (string, error) {
 	payload := fmt.Sprintf("%s\x1f%s\x1f%s", first, last, riding)
 	digest := sha256.Sum256([]byte(payload))
 	return "source://ourcommons.ca/proactivedisclosure/mp/" + hex.EncodeToString(digest[:]), nil
+}
+
+func normalizeMPIdentityFirstName(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	for _, prefix := range []string{"the right hon.", "right hon.", "the hon.", "hon.", "the honourable", "honourable", "the honorable", "honorable"} {
+		if strings.HasPrefix(value, prefix+" ") {
+			return strings.TrimSpace(strings.TrimPrefix(value, prefix))
+		}
+	}
+	return value
 }
 
 func officerReportSubjects(service *extract.ExtractSvc, report types.ExpenditureReport) ([]load.OfficerReportSubject, error) {
