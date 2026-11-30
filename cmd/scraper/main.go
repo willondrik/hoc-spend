@@ -10,10 +10,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +46,7 @@ type runOptions struct {
 	enrichFormerMPProfiles bool
 	enrichFormerMPID       int64
 	mpProfileDiagnostics   string
+	mpIdentityMerges       string
 	allReports             bool
 	limit                  int
 	fiscalYear             int
@@ -65,6 +69,7 @@ func main() {
 		enrichFormerMPProfilesFlag = flag.Bool("enrich-former-mp-profiles", false, "backfill former MP House profiles for disclosure identities without a public profile URL")
 		enrichFormerMPIDFlag       = flag.Int64("enrich-former-mp-id", 0, "backfill one disclosure MP by ID using the historical House search API")
 		mpProfileDiagnosticsFlag   = flag.String("mp-profile-diagnostics", "", "write CSV diagnostics for MPs without a House profile URL")
+		mpIdentityMergesFlag       = flag.String("consolidate-mp-identities", "", "transactionally consolidate reviewed duplicate MP identities from CSV")
 		allReports                 = flag.Bool("all", false, "with -apply, process discovered reports including existing reports; ignores -limit")
 		limit                      = flag.Int("limit", 1, "maximum new reports to load with -apply; zero loads none")
 		fiscalYear                 = flag.Int("fiscal-year", 0, "optional fiscal year filter; requires -fiscal-quarter")
@@ -80,6 +85,7 @@ func main() {
 		enrichFormerMPProfiles: *enrichFormerMPProfilesFlag,
 		enrichFormerMPID:       *enrichFormerMPIDFlag,
 		mpProfileDiagnostics:   *mpProfileDiagnosticsFlag,
+		mpIdentityMerges:       *mpIdentityMergesFlag,
 		allReports:             *allReports,
 		limit:                  *limit,
 		fiscalYear:             *fiscalYear,
@@ -90,7 +96,7 @@ func main() {
 	}
 
 	timeout := 2 * time.Minute
-	if opts.apply || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" {
+	if opts.apply || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" {
 		timeout = 2 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -131,6 +137,18 @@ func main() {
 		}
 		return
 	}
+	if opts.mpIdentityMerges != "" {
+		merges, err := readMPIdentityMerges(opts.mpIdentityMerges)
+		if err != nil {
+			log.Fatal(err)
+		}
+		result, err := loader.ConsolidateMPIdentities(ctx, merges)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("MP identity consolidation: merged_mps=%d moved_affiliations=%d merged_affiliations=%d moved_subjects=%d\n", result.MergedMPs, result.MovedAffiliations, result.MergedAffiliations, result.MovedSubjects)
+		return
+	}
 
 	checks := []discovery{
 		{name: "MP", domain: load.ReportDomainMP, fetch: service.MpReports, parse: transform.MpExpenditureReports},
@@ -166,20 +184,23 @@ func (opts runOptions) validate() error {
 	if opts.audit && !opts.apply {
 		return fmt.Errorf("-audit requires -apply so persisted data can be verified")
 	}
-	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
-	if opts.enrichFormerMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichFormerMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-former-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
 	if opts.enrichFormerMPID < 0 {
 		return fmt.Errorf("-enrich-former-mp-id must be greater than zero")
 	}
-	if opts.enrichFormerMPID != 0 && (opts.apply || opts.audit || opts.mpProfileDiagnostics != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichFormerMPID != 0 && (opts.apply || opts.audit || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-former-mp-id cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
-	if opts.mpProfileDiagnostics != "" && (opts.apply || opts.audit || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.mpProfileDiagnostics != "" && (opts.apply || opts.audit || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-mp-profile-diagnostics cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
+	}
+	if opts.mpIdentityMerges != "" && (opts.apply || opts.audit || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+		return fmt.Errorf("-consolidate-mp-identities cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
 	if (opts.fiscalYear == 0) != (opts.fiscalQuarter == 0) {
 		return fmt.Errorf("-fiscal-year and -fiscal-quarter must be supplied together")
@@ -188,6 +209,47 @@ func (opts runOptions) validate() error {
 		return fmt.Errorf("invalid fiscal period FY%d Q%d", opts.fiscalYear, opts.fiscalQuarter)
 	}
 	return nil
+}
+
+func readMPIdentityMerges(path string) ([]load.MPIdentityMerge, error) {
+	path = strings.TrimSpace(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open MP identity merge CSV %q: %w", path, err)
+	}
+	defer file.Close()
+	reader := csv.NewReader(file)
+	header, err := reader.Read()
+	if err != nil {
+		return nil, fmt.Errorf("read MP identity merge CSV header: %w", err)
+	}
+	wantHeader := []string{"canonical_mp_id", "duplicate_mp_id", "profile_url", "evidence"}
+	if !reflect.DeepEqual(header, wantHeader) {
+		return nil, fmt.Errorf("MP identity merge CSV header = %q, want %q", header, wantHeader)
+	}
+	merges := make([]load.MPIdentityMerge, 0)
+	for rowNumber := 2; ; rowNumber++ {
+		record, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read MP identity merge CSV row %d: %w", rowNumber, err)
+		}
+		if len(record) != len(wantHeader) {
+			return nil, fmt.Errorf("MP identity merge CSV row %d has %d columns, want %d", rowNumber, len(record), len(wantHeader))
+		}
+		canonicalID, canonicalErr := strconv.ParseInt(strings.TrimSpace(record[0]), 10, 64)
+		duplicateID, duplicateErr := strconv.ParseInt(strings.TrimSpace(record[1]), 10, 64)
+		if canonicalErr != nil || duplicateErr != nil {
+			return nil, fmt.Errorf("MP identity merge CSV row %d has invalid MP IDs", rowNumber)
+		}
+		merges = append(merges, load.MPIdentityMerge{CanonicalMPID: canonicalID, DuplicateMPID: duplicateID, ExpectedProfileURL: strings.TrimSpace(record[2]), Evidence: strings.TrimSpace(record[3])})
+	}
+	if len(merges) == 0 {
+		return nil, fmt.Errorf("MP identity merge CSV %q has no merge rows", path)
+	}
+	return merges, nil
 }
 
 func includesMP(checks []discovery) bool {

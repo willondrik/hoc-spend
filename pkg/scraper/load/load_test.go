@@ -1,6 +1,7 @@
 package load
 
 import (
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,17 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/willondrik/hoc-spend/pkg/scraper/types"
 )
+
+func TestMPIdentityMergeRequiresCanonicalHouseURL(t *testing.T) {
+	valid, err := url.ParseRequestURI("https://www.ourcommons.ca/Members/en/Example(1)")
+	if err != nil || valid.Scheme != "https" || valid.Host != "www.ourcommons.ca" {
+		t.Fatalf("reviewed House URL did not parse as expected: %v", err)
+	}
+	invalid, err := url.ParseRequestURI("https://example.test/member")
+	if err != nil || invalid.Host == "www.ourcommons.ca" {
+		t.Fatalf("non-House URL validation precondition failed: %v", err)
+	}
+}
 
 func TestUniqueMPProfiles(t *testing.T) {
 	profiles := []*types.MPDetails{

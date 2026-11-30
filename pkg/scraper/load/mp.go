@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/willondrik/hoc-spend/pkg/scraper/types"
@@ -26,6 +28,24 @@ type MPProfileEnrichmentResult struct {
 	FormerMember bool
 	Unmatched    bool
 	Ambiguous    bool
+}
+
+// MPIdentityMerge is one reviewed instruction to merge a duplicate disclosure
+// identity into its canonical identity. ExpectedProfileURL is evidence from the
+// House member search result; neither identity may already own a profile URL.
+type MPIdentityMerge struct {
+	CanonicalMPID      int64
+	DuplicateMPID      int64
+	ExpectedProfileURL string
+	Evidence           string
+}
+
+// MPIdentityMergeResult describes records moved by ConsolidateMPIdentities.
+type MPIdentityMergeResult struct {
+	MergedMPs          int
+	MovedAffiliations  int
+	MergedAffiliations int
+	MovedSubjects      int
 }
 
 // EnrichMPProfile updates a disclosure-backed MP with House profile data only
@@ -132,6 +152,134 @@ func (l *Loader) EnrichMPProfileByID(ctx context.Context, mpID int64, profile *t
 		return fmt.Errorf("enrich MP profile by ID: public profile URL is required")
 	}
 	return l.enrichMPProfileByID(ctx, mpID, profile)
+}
+
+// ConsolidateMPIdentities merges reviewed duplicate disclosure identities while
+// retaining every report subject and affiliation. It intentionally leaves the
+// duplicate people rows in place because travellers can reference them.
+func (l *Loader) ConsolidateMPIdentities(ctx context.Context, merges []MPIdentityMerge) (MPIdentityMergeResult, error) {
+	result := MPIdentityMergeResult{}
+	if len(merges) == 0 {
+		return result, fmt.Errorf("consolidate MP identities: at least one merge is required")
+	}
+	seenDuplicates := make(map[int64]struct{}, len(merges))
+	for _, merge := range merges {
+		profileURL, err := url.ParseRequestURI(strings.TrimSpace(merge.ExpectedProfileURL))
+		if merge.CanonicalMPID <= 0 || merge.DuplicateMPID <= 0 || merge.CanonicalMPID == merge.DuplicateMPID || err != nil || profileURL.Scheme != "https" || profileURL.Host != "www.ourcommons.ca" {
+			return result, fmt.Errorf("consolidate MP identities: canonical ID, distinct duplicate ID, and expected profile URL are required")
+		}
+		if _, exists := seenDuplicates[merge.DuplicateMPID]; exists {
+			return result, fmt.Errorf("consolidate MP identities: duplicate MP ID %d appears more than once", merge.DuplicateMPID)
+		}
+		seenDuplicates[merge.DuplicateMPID] = struct{}{}
+	}
+
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		return result, fmt.Errorf("consolidate MP identities: begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // A committed transaction cannot be rolled back.
+
+	type affiliation struct {
+		id            int64
+		constituency  string
+		caucus        string
+		province      *string
+		effectiveFrom *time.Time
+		effectiveTo   *time.Time
+	}
+	for _, merge := range merges {
+		var canonicalProfileURL, duplicateProfileURL *string
+		if err := tx.QueryRow(ctx, `SELECT profile_url FROM mps WHERE id = $1 FOR UPDATE`, merge.CanonicalMPID).Scan(&canonicalProfileURL); err != nil {
+			return result, fmt.Errorf("consolidate MP identities: lock canonical MP %d: %w", merge.CanonicalMPID, err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT profile_url FROM mps WHERE id = $1 FOR UPDATE`, merge.DuplicateMPID).Scan(&duplicateProfileURL); err != nil {
+			return result, fmt.Errorf("consolidate MP identities: lock duplicate MP %d: %w", merge.DuplicateMPID, err)
+		}
+		if duplicateProfileURL != nil {
+			return result, fmt.Errorf("consolidate MP identities: duplicate MP %d must be unprofiled", merge.DuplicateMPID)
+		}
+		if canonicalProfileURL != nil && strings.TrimSpace(*canonicalProfileURL) != strings.TrimSpace(merge.ExpectedProfileURL) {
+			return result, fmt.Errorf("consolidate MP identities: canonical MP %d profile URL does not match reviewed evidence", merge.CanonicalMPID)
+		}
+
+		rows, err := tx.Query(ctx, `
+SELECT id, constituency, caucus, province, effective_from, effective_to
+FROM mp_affiliations
+WHERE mp_id = $1
+ORDER BY id`, merge.DuplicateMPID)
+		if err != nil {
+			return result, fmt.Errorf("consolidate MP identities: read duplicate affiliations for MP %d: %w", merge.DuplicateMPID, err)
+		}
+		affiliations := make([]affiliation, 0)
+		for rows.Next() {
+			var item affiliation
+			if err := rows.Scan(&item.id, &item.constituency, &item.caucus, &item.province, &item.effectiveFrom, &item.effectiveTo); err != nil {
+				rows.Close()
+				return result, fmt.Errorf("consolidate MP identities: scan duplicate affiliation: %w", err)
+			}
+			affiliations = append(affiliations, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return result, fmt.Errorf("consolidate MP identities: read duplicate affiliations: %w", err)
+		}
+		rows.Close()
+		for _, duplicateAffiliation := range affiliations {
+			var canonicalAffiliationID int64
+			err := tx.QueryRow(ctx, `
+SELECT id FROM mp_affiliations
+WHERE mp_id = $1 AND constituency = $2 AND caucus = $3
+FOR UPDATE`, merge.CanonicalMPID, duplicateAffiliation.constituency, duplicateAffiliation.caucus).Scan(&canonicalAffiliationID)
+			if err == pgx.ErrNoRows {
+				if _, err := tx.Exec(ctx, `UPDATE mp_affiliations SET mp_id = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`, duplicateAffiliation.id, merge.CanonicalMPID); err != nil {
+					return result, fmt.Errorf("consolidate MP identities: move affiliation %d: %w", duplicateAffiliation.id, err)
+				}
+				result.MovedAffiliations++
+				continue
+			}
+			if err != nil {
+				return result, fmt.Errorf("consolidate MP identities: find canonical affiliation: %w", err)
+			}
+			var conflicts int
+			if err := tx.QueryRow(ctx, `
+SELECT count(*)
+FROM report_subjects duplicate_subject
+JOIN report_subjects canonical_subject ON canonical_subject.report_id = duplicate_subject.report_id
+WHERE duplicate_subject.mp_affiliation_id = $1 AND canonical_subject.mp_affiliation_id = $2`, duplicateAffiliation.id, canonicalAffiliationID).Scan(&conflicts); err != nil {
+				return result, fmt.Errorf("consolidate MP identities: check report-subject collision: %w", err)
+			}
+			if conflicts != 0 {
+				return result, fmt.Errorf("consolidate MP identities: affiliation %d would collide with canonical affiliation %d in %d report(s)", duplicateAffiliation.id, canonicalAffiliationID, conflicts)
+			}
+			tag, err := tx.Exec(ctx, `UPDATE report_subjects SET mp_affiliation_id = $2, updated_at = CURRENT_TIMESTAMP WHERE mp_affiliation_id = $1`, duplicateAffiliation.id, canonicalAffiliationID)
+			if err != nil {
+				return result, fmt.Errorf("consolidate MP identities: move report subjects: %w", err)
+			}
+			result.MovedSubjects += int(tag.RowsAffected())
+			if _, err := tx.Exec(ctx, `
+UPDATE mp_affiliations
+SET province = COALESCE(province, $2),
+    effective_from = CASE WHEN effective_from IS NULL OR $3::date IS NULL THEN COALESCE(effective_from, $3::date) ELSE LEAST(effective_from, $3::date) END,
+    effective_to = CASE WHEN effective_to IS NULL OR $4::date IS NULL THEN COALESCE(effective_to, $4::date) ELSE GREATEST(effective_to, $4::date) END,
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, canonicalAffiliationID, duplicateAffiliation.province, duplicateAffiliation.effectiveFrom, duplicateAffiliation.effectiveTo); err != nil {
+				return result, fmt.Errorf("consolidate MP identities: merge affiliation ranges: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM mp_affiliations WHERE id = $1`, duplicateAffiliation.id); err != nil {
+				return result, fmt.Errorf("consolidate MP identities: delete duplicate affiliation: %w", err)
+			}
+			result.MergedAffiliations++
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mps WHERE id = $1`, merge.DuplicateMPID); err != nil {
+			return result, fmt.Errorf("consolidate MP identities: delete duplicate MP %d: %w", merge.DuplicateMPID, err)
+		}
+		result.MergedMPs++
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return result, fmt.Errorf("consolidate MP identities: commit transaction: %w", err)
+	}
+	return result, nil
 }
 
 func (l *Loader) enrichMPProfileByID(ctx context.Context, mpID int64, profile *types.MPDetails) error {

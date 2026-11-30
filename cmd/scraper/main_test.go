@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ func TestRunOptionsValidate(t *testing.T) {
 		{name: "former MP profile enrichment", opts: runOptions{domain: "all", enrichFormerMPProfiles: true, limit: 1}, want: true},
 		{name: "single former MP profile enrichment", opts: runOptions{domain: "all", enrichFormerMPID: 42, limit: 1}, want: true},
 		{name: "MP profile diagnostics", opts: runOptions{domain: "all", mpProfileDiagnostics: "/tmp/diagnostics.csv", limit: 1}, want: true},
+		{name: "MP identity consolidation", opts: runOptions{domain: "all", mpIdentityMerges: "/tmp/merges.csv", limit: 1}, want: true},
 		{name: "audit without apply", opts: runOptions{domain: "all", audit: true, limit: 1}},
 		{name: "negative limit", opts: runOptions{domain: "administration", limit: -1}},
 		{name: "incomplete period", opts: runOptions{domain: "administration", fiscalYear: 2026, limit: 1}},
@@ -44,6 +46,27 @@ func TestRunOptionsValidate(t *testing.T) {
 				t.Fatal("validate() error = nil, want error")
 			}
 		})
+	}
+}
+
+func TestReadMPIdentityMerges(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "merges-*.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("canonical_mp_id,duplicate_mp_id,profile_url,evidence\n53,515,https://www.ourcommons.ca/Members/en/Shafqat-Ali(110339),single exact House result\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	merges, err := readMPIdentityMerges(file.Name())
+	if err != nil {
+		t.Fatalf("readMPIdentityMerges() error = %v", err)
+	}
+	want := []load.MPIdentityMerge{{CanonicalMPID: 53, DuplicateMPID: 515, ExpectedProfileURL: "https://www.ourcommons.ca/Members/en/Shafqat-Ali(110339)", Evidence: "single exact House result"}}
+	if !reflect.DeepEqual(merges, want) {
+		t.Fatalf("readMPIdentityMerges() = %#v, want %#v", merges, want)
 	}
 }
 
