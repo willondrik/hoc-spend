@@ -366,7 +366,7 @@ func loadMPHospitality(ctx context.Context, tx pgx.Tx, subjectID int64, sourceUR
 		if expense == nil {
 			return loadCounts{}, fmt.Errorf("MP hospitality expense is nil")
 		}
-		key, err := sourceKey("mp-hospitality", *expense)
+		key, legacyKey, err := mpHospitalityEventSourceKeys(*expense)
 		if err != nil {
 			return loadCounts{}, fmt.Errorf("create MP hospitality source key: %w", err)
 		}
@@ -375,16 +375,20 @@ func loadMPHospitality(ctx context.Context, tx pgx.Tx, subjectID int64, sourceUR
 		eventBatch.Queue(`
 WITH inserted AS (
     INSERT INTO mp_hospitality_expenses (report_subject_id, source_key, source_url, expense_date, source_date, location, attendance, purpose, event_type, total_cost, cost_per_person, is_refunded)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    WHERE NOT EXISTS (
+        SELECT 1 FROM mp_hospitality_expenses
+        WHERE report_subject_id = $1 AND source_key IN ($2, $13)
+    )
     ON CONFLICT (report_subject_id, source_key) DO NOTHING
     RETURNING id
 )
 SELECT id, TRUE FROM inserted
 UNION ALL
 SELECT id, FALSE FROM mp_hospitality_expenses
-WHERE report_subject_id = $1 AND source_key = $2
+WHERE report_subject_id = $1 AND source_key IN ($2, $13)
   AND NOT EXISTS (SELECT 1 FROM inserted)`,
-			subjectID, key, sourceURL, date, rawDate, sourceText(expense.Location), expense.Attendance, sourceText(expense.Purpose), sourceText(expense.Event.Type), expense.TotalCost, expense.CostPerPerson, expense.IsRefunded)
+			subjectID, key, sourceURL, date, rawDate, sourceText(expense.Location), expense.Attendance, sourceText(expense.Purpose), sourceText(expense.Event.Type), expense.TotalCost, expense.CostPerPerson, expense.IsRefunded, legacyKey)
 	}
 
 	eventResults := tx.SendBatch(ctx, eventBatch)
@@ -406,10 +410,16 @@ WHERE report_subject_id = $1 AND source_key = $2
 
 	itemBatch := &pgx.Batch{}
 	for eventIndex, event := range events {
+		occurrences := make(map[string]int, len(event.items))
 		for _, item := range event.items {
-			itemKey, err := sourceKey("mp-hospitality-item", item)
+			baseItemKey, err := sourceKey("mp-hospitality-item", item)
 			if err != nil {
 				return loadCounts{}, fmt.Errorf("create MP hospitality item source key: %w", err)
+			}
+			occurrences[baseItemKey]++
+			itemKey, err := occurrenceSourceKey(baseItemKey, occurrences[baseItemKey])
+			if err != nil {
+				return loadCounts{}, fmt.Errorf("create MP hospitality item occurrence key: %w", err)
 			}
 			itemBatch.Queue(`
 INSERT INTO mp_hospitality_expense_items (hospitality_expense_id, source_key, claim, supplier, cost)
@@ -433,6 +443,30 @@ ON CONFLICT (hospitality_expense_id, source_key) DO NOTHING`, eventIDs[eventInde
 		return loadCounts{}, fmt.Errorf("close MP hospitality item batch: %w", err)
 	}
 	return counts, nil
+}
+
+// mpHospitalityEventSourceKey deliberately excludes nested supplier rows. The
+// House presents suppliers in an expandable detail table, so parent-event
+// identity must stay stable if that table is corrected or expanded later.
+func mpHospitalityEventSourceKey(expense types.HospitalityExpense) (string, error) {
+	key, _, err := mpHospitalityEventSourceKeys(expense)
+	return key, err
+}
+
+// mpHospitalityEventSourceKeys returns the item-independent key used for new
+// rows, followed by the legacy full-structure key used by older rows. Looking
+// up both allows corrected parses to reuse records created before this repair.
+func mpHospitalityEventSourceKeys(expense types.HospitalityExpense) (string, string, error) {
+	legacyKey, err := sourceKey("mp-hospitality", expense)
+	if err != nil {
+		return "", "", err
+	}
+	expense.Event.ExpenseItems = nil
+	key, err := sourceKey("mp-hospitality", expense)
+	if err != nil {
+		return "", "", err
+	}
+	return key, legacyKey, nil
 }
 
 func loadMPTravels(ctx context.Context, tx pgx.Tx, subjectID int64, sourceURL string, expenses []*types.TravelExpense, people *cachedPersonResolver) (loadCounts, error) {

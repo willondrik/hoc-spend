@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/shopspring/decimal"
 	"github.com/willondrik/hoc-spend/pkg/scraper/requests"
 	"github.com/willondrik/hoc-spend/pkg/scraper/types"
 	"github.com/willondrik/hoc-spend/pkg/scraper/utils"
@@ -125,41 +126,99 @@ func MpHospitalityExpenses(doc *goquery.Document) ([]*types.HospitalityExpense, 
 		hospitalityExpense.Event.Type = utils.EventType(eventType)
 
 		var expenseLogs []types.ExpenseItem
+		var detailTotal *types.Money
 		hiddenRow.Find("table tbody tr").Each(func(k int, nestedRow *goquery.Selection) {
 			if debug {
 				fmt.Println("Hospitality inner row length: ", nestedRow.Length())
 				fmt.Println("inner row text:", nestedRow.Text())
 			}
 
-			var expenseEntry types.ExpenseItem
-			nestedRow.Find("td").Each(func(l int, cell *goquery.Selection) {
-				text := strings.TrimSpace(cell.Text())
-				switch l {
-				case 0:
-					expenseEntry.Claim = text
-				case 1:
-					expenseEntry.Supplier = utils.NormalizeSupplierName(text)
-				case 2:
-					// Costs can be refunds/negatives (e.g. "($40.00)") so parse with refund flag.
-					expense, refunded, err := utils.ExpenseToDecimalWithRefundFlag(text)
-					if err != nil {
-						parseErr = err
-						return
-					}
-					expenseEntry.Cost = expense
-					hospitalityExpense.IsRefunded = hospitalityExpense.IsRefunded || refunded
-				}
-			})
-			if expenseEntry.Claim == "" || expenseEntry.Cost.IsZero() || expenseEntry.Supplier == "" {
+			cells := nestedRow.Find("td")
+			if cells.Length() < 2 {
+				return
+			}
+			expenseEntry := types.ExpenseItem{}
+			if cells.Length() == 2 || strings.TrimSpace(cells.Eq(1).Text()) == "" {
+				// MP disclosure pages expose supplier and amount only. Older page
+				// variants can additionally expose an item/claim column. Current
+				// House markup includes an empty spacer cell before the amount.
+				expenseEntry.Supplier = utils.NormalizeSupplierName(strings.TrimSpace(cells.Eq(0).Text()))
+			} else {
+				expenseEntry.Claim = strings.TrimSpace(cells.Eq(0).Text())
+				expenseEntry.Supplier = utils.NormalizeSupplierName(strings.TrimSpace(cells.Eq(1).Text()))
+			}
+			costCell := cells.Eq(cells.Length() - 1)
+			expense, refunded, err := utils.ExpenseToDecimalWithRefundFlag(strings.TrimSpace(costCell.Text()))
+			if err != nil {
+				parseErr = err
+				return
+			}
+			expenseEntry.Cost = expense
+			hospitalityExpense.IsRefunded = hospitalityExpense.IsRefunded || refunded
+			if expenseEntry.Supplier == "" {
+				return
+			}
+			if strings.EqualFold(expenseEntry.Supplier, "Total") {
+				detailTotal = &expenseEntry.Cost
 				return
 			}
 			expenseLogs = append(expenseLogs, expenseEntry)
 		})
+		if detailTotal != nil {
+			expenseLogs = reconcileMPHospitalityItems(expenseLogs, *detailTotal)
+		}
 		hospitalityExpense.Event.ExpenseItems = expenseLogs
 		hospitalityExpenses = append(hospitalityExpenses, hospitalityExpense)
 	}
 	//WriteErrs(hospitalityExpenses)
 	return hospitalityExpenses, parseErr
+}
+
+// reconcileMPHospitalityItems handles an occasional House markup defect where
+// a detail table includes supplier rows belonging to a different event. The
+// table's displayed Total is authoritative. When exactly one ordered subset of
+// rows equals that total, retain that subset; otherwise preserve the source rows
+// unchanged so ambiguous source data remains auditable.
+func reconcileMPHospitalityItems(items []types.ExpenseItem, total types.Money) []types.ExpenseItem {
+	actual := decimal.Zero
+	for _, item := range items {
+		actual = actual.Add(item.Cost)
+	}
+	if actual.Equal(total) || len(items) < 2 || len(items) > 20 {
+		return items
+	}
+
+	var matches [][]types.ExpenseItem
+	var visit func(index int, current []types.ExpenseItem, sum types.Money)
+	visit = func(index int, current []types.ExpenseItem, sum types.Money) {
+		if len(matches) > 1 {
+			return
+		}
+		if index == len(items) {
+			if len(current) > 0 && sum.Equal(total) {
+				match := append([]types.ExpenseItem(nil), current...)
+				matches = append(matches, match)
+			}
+			return
+		}
+		visit(index+1, current, sum)
+		visit(index+1, append(current, items[index]), sum.Add(items[index].Cost))
+	}
+	visit(0, nil, decimal.Zero)
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	// The House occasionally publishes a detail-table total that agrees with the
+	// event total while omitting one or more supplier amounts. Keep every
+	// disclosed row and make the undisclosed remainder explicit rather than
+	// assigning it to a fabricated supplier.
+	if !actual.Equal(total) {
+		return append(items, types.ExpenseItem{
+			Supplier: "Unitemized Source Remainder",
+			Cost:     total.Sub(actual),
+		})
+	}
+	return items
 }
 func WriteErrs(expenses []*types.HospitalityExpense) error {
 	if len(expenses) == 0 {

@@ -39,18 +39,20 @@ type discovery struct {
 }
 
 type runOptions struct {
-	domain                 string
-	apply                  bool
-	audit                  bool
-	enrichMPProfiles       bool
-	enrichFormerMPProfiles bool
-	enrichFormerMPID       int64
-	mpProfileDiagnostics   string
-	mpIdentityMerges       string
-	allReports             bool
-	limit                  int
-	fiscalYear             int
-	fiscalQuarter          int
+	domain                     string
+	apply                      bool
+	audit                      bool
+	enrichMPProfiles           bool
+	enrichFormerMPProfiles     bool
+	enrichFormerMPID           int64
+	mpProfileDiagnostics       string
+	mpIdentityMerges           string
+	backfillMPHospitalityItems bool
+	hospitalitySourceURL       string
+	allReports                 bool
+	limit                      int
+	fiscalYear                 int
+	fiscalQuarter              int
 }
 
 const (
@@ -62,41 +64,45 @@ const (
 
 func main() {
 	var (
-		domain                     = flag.String("domain", "all", "report domain to inspect: all, mp, administration, or officer")
-		apply                      = flag.Bool("apply", false, "fetch, parse, and load new reports")
-		audit                      = flag.Bool("audit", false, "verify parsed and persisted category totals; requires -apply")
-		enrichMPProfilesFlag       = flag.Bool("enrich-mp-profiles", false, "rerun current House MP profile enrichment without loading disclosure reports")
-		enrichFormerMPProfilesFlag = flag.Bool("enrich-former-mp-profiles", false, "backfill former MP House profiles for disclosure identities without a public profile URL")
-		enrichFormerMPIDFlag       = flag.Int64("enrich-former-mp-id", 0, "backfill one disclosure MP by ID using the historical House search API")
-		mpProfileDiagnosticsFlag   = flag.String("mp-profile-diagnostics", "", "write CSV diagnostics for MPs without a House profile URL")
-		mpIdentityMergesFlag       = flag.String("consolidate-mp-identities", "", "transactionally consolidate reviewed duplicate MP identities from CSV")
-		allReports                 = flag.Bool("all", false, "with -apply, process discovered reports including existing reports; ignores -limit")
-		limit                      = flag.Int("limit", 1, "maximum new reports to load with -apply; zero loads none")
-		fiscalYear                 = flag.Int("fiscal-year", 0, "optional fiscal year filter; requires -fiscal-quarter")
-		fiscalQuarter              = flag.Int("fiscal-quarter", 0, "optional fiscal quarter filter (1-4); requires -fiscal-year")
+		domain                         = flag.String("domain", "all", "report domain to inspect: all, mp, administration, or officer")
+		apply                          = flag.Bool("apply", false, "fetch, parse, and load new reports")
+		audit                          = flag.Bool("audit", false, "verify parsed and persisted category totals; requires -apply")
+		enrichMPProfilesFlag           = flag.Bool("enrich-mp-profiles", false, "rerun current House MP profile enrichment without loading disclosure reports")
+		enrichFormerMPProfilesFlag     = flag.Bool("enrich-former-mp-profiles", false, "backfill former MP House profiles for disclosure identities without a public profile URL")
+		enrichFormerMPIDFlag           = flag.Int64("enrich-former-mp-id", 0, "backfill one disclosure MP by ID using the historical House search API")
+		mpProfileDiagnosticsFlag       = flag.String("mp-profile-diagnostics", "", "write CSV diagnostics for MPs without a House profile URL")
+		mpIdentityMergesFlag           = flag.String("consolidate-mp-identities", "", "transactionally consolidate reviewed duplicate MP identities from CSV")
+		backfillMPHospitalityItemsFlag = flag.Bool("backfill-mp-hospitality-items", false, "refetch MP hospitality pages and add missing supplier items to existing zero-item events")
+		hospitalitySourceURLFlag       = flag.String("hospitality-source-url", "", "with -backfill-mp-hospitality-items, backfill this exact House hospitality page")
+		allReports                     = flag.Bool("all", false, "with -apply, process discovered reports including existing reports; ignores -limit")
+		limit                          = flag.Int("limit", 1, "maximum new reports to load with -apply; zero loads none")
+		fiscalYear                     = flag.Int("fiscal-year", 0, "optional fiscal year filter; requires -fiscal-quarter")
+		fiscalQuarter                  = flag.Int("fiscal-quarter", 0, "optional fiscal quarter filter (1-4); requires -fiscal-year")
 	)
 	flag.Parse()
 
 	opts := runOptions{
-		domain:                 *domain,
-		apply:                  *apply,
-		audit:                  *audit,
-		enrichMPProfiles:       *enrichMPProfilesFlag,
-		enrichFormerMPProfiles: *enrichFormerMPProfilesFlag,
-		enrichFormerMPID:       *enrichFormerMPIDFlag,
-		mpProfileDiagnostics:   *mpProfileDiagnosticsFlag,
-		mpIdentityMerges:       *mpIdentityMergesFlag,
-		allReports:             *allReports,
-		limit:                  *limit,
-		fiscalYear:             *fiscalYear,
-		fiscalQuarter:          *fiscalQuarter,
+		domain:                     *domain,
+		apply:                      *apply,
+		audit:                      *audit,
+		enrichMPProfiles:           *enrichMPProfilesFlag,
+		enrichFormerMPProfiles:     *enrichFormerMPProfilesFlag,
+		enrichFormerMPID:           *enrichFormerMPIDFlag,
+		mpProfileDiagnostics:       *mpProfileDiagnosticsFlag,
+		mpIdentityMerges:           *mpIdentityMergesFlag,
+		backfillMPHospitalityItems: *backfillMPHospitalityItemsFlag,
+		hospitalitySourceURL:       *hospitalitySourceURLFlag,
+		allReports:                 *allReports,
+		limit:                      *limit,
+		fiscalYear:                 *fiscalYear,
+		fiscalQuarter:              *fiscalQuarter,
 	}
 	if err := opts.validate(); err != nil {
 		log.Fatal(err)
 	}
 
 	timeout := 2 * time.Minute
-	if opts.apply || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" {
+	if opts.apply || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.backfillMPHospitalityItems {
 		timeout = 2 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -149,6 +155,12 @@ func main() {
 		fmt.Printf("MP identity consolidation: merged_mps=%d moved_affiliations=%d merged_affiliations=%d moved_subjects=%d\n", result.MergedMPs, result.MovedAffiliations, result.MergedAffiliations, result.MovedSubjects)
 		return
 	}
+	if opts.backfillMPHospitalityItems {
+		if err := backfillMPHospitalityItems(ctx, loader, service, opts); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	checks := []discovery{
 		{name: "MP", domain: load.ReportDomainMP, fetch: service.MpReports, parse: transform.MpExpenditureReports},
@@ -184,22 +196,22 @@ func (opts runOptions) validate() error {
 	if opts.audit && !opts.apply {
 		return fmt.Errorf("-audit requires -apply so persisted data can be verified")
 	}
-	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.backfillMPHospitalityItems || opts.hospitalitySourceURL != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
-	if opts.enrichFormerMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichFormerMPProfiles && (opts.apply || opts.audit || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.backfillMPHospitalityItems || opts.hospitalitySourceURL != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-former-mp-profiles cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
 	if opts.enrichFormerMPID < 0 {
 		return fmt.Errorf("-enrich-former-mp-id must be greater than zero")
 	}
-	if opts.enrichFormerMPID != 0 && (opts.apply || opts.audit || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.enrichFormerMPID != 0 && (opts.apply || opts.audit || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.backfillMPHospitalityItems || opts.hospitalitySourceURL != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-enrich-former-mp-id cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
-	if opts.mpProfileDiagnostics != "" && (opts.apply || opts.audit || opts.mpIdentityMerges != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.mpProfileDiagnostics != "" && (opts.apply || opts.audit || opts.mpIdentityMerges != "" || opts.backfillMPHospitalityItems || opts.hospitalitySourceURL != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-mp-profile-diagnostics cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
-	if opts.mpIdentityMerges != "" && (opts.apply || opts.audit || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
+	if opts.mpIdentityMerges != "" && (opts.apply || opts.audit || opts.backfillMPHospitalityItems || opts.hospitalitySourceURL != "" || opts.allReports || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all" || opts.limit != 1) {
 		return fmt.Errorf("-consolidate-mp-identities cannot be combined with report-loading, audit, domain, limit, or fiscal-period flags")
 	}
 	if (opts.fiscalYear == 0) != (opts.fiscalQuarter == 0) {
@@ -207,6 +219,12 @@ func (opts runOptions) validate() error {
 	}
 	if opts.fiscalYear != 0 && (opts.fiscalYear < 1867 || opts.fiscalQuarter < 1 || opts.fiscalQuarter > 4) {
 		return fmt.Errorf("invalid fiscal period FY%d Q%d", opts.fiscalYear, opts.fiscalQuarter)
+	}
+	if opts.hospitalitySourceURL != "" && !opts.backfillMPHospitalityItems {
+		return fmt.Errorf("-hospitality-source-url requires -backfill-mp-hospitality-items")
+	}
+	if opts.backfillMPHospitalityItems && (opts.apply || opts.audit || opts.enrichMPProfiles || opts.enrichFormerMPProfiles || opts.enrichFormerMPID != 0 || opts.mpProfileDiagnostics != "" || opts.mpIdentityMerges != "" || opts.fiscalYear != 0 || opts.fiscalQuarter != 0 || opts.domain != "all") {
+		return fmt.Errorf("-backfill-mp-hospitality-items cannot be combined with report-loading, audit, enrichment, diagnostics, domain, or fiscal-period flags")
 	}
 	return nil
 }
@@ -1035,6 +1053,47 @@ func mpCategory[T any](service *extract.ExtractSvc, sourceURL string, parse func
 		return []T{}, nil
 	}
 	return entries, nil
+}
+
+func backfillMPHospitalityItems(ctx context.Context, loader *load.Loader, service *extract.ExtractSvc, opts runOptions) error {
+	pages := []string{}
+	if sourceURL := strings.TrimSpace(opts.hospitalitySourceURL); sourceURL != "" {
+		pages = append(pages, sourceURL)
+	} else {
+		limit := 1
+		if opts.allReports {
+			limit = 0
+		}
+		var err error
+		pages, err = loader.MPHospitalityItemBackfillPages(ctx, limit)
+		if err != nil {
+			return err
+		}
+	}
+	if len(pages) == 0 {
+		fmt.Println("MP hospitality item backfill: no source pages need item repair")
+		return nil
+	}
+
+	total := load.MPHospitalityItemBackfillResult{}
+	for index, sourceURL := range pages {
+		expenses, err := mpCategory(service, sourceURL, transform.MpHospitalityExpenses)
+		if err != nil {
+			return fmt.Errorf("MP hospitality item backfill page %d/%d %s: %w", index+1, len(pages), sourceURL, err)
+		}
+		result, err := loader.BackfillMPHospitalityItems(ctx, sourceURL, expenses)
+		if err != nil {
+			return fmt.Errorf("MP hospitality item backfill page %d/%d %s: %w", index+1, len(pages), sourceURL, err)
+		}
+		total.CandidateEvents += result.CandidateEvents
+		total.MatchedEvents += result.MatchedEvents
+		total.ItemsInserted += result.ItemsInserted
+		total.EventsWithoutDetails += result.EventsWithoutDetails
+		total.UnmatchedEvents += result.UnmatchedEvents
+		fmt.Printf("MP hospitality item backfill %d/%d: candidates=%d matched=%d inserted=%d no_source_detail=%d unmatched=%d url=%s\n", index+1, len(pages), result.CandidateEvents, result.MatchedEvents, result.ItemsInserted, result.EventsWithoutDetails, result.UnmatchedEvents, sourceURL)
+	}
+	fmt.Printf("MP hospitality item backfill complete: pages=%d candidates=%d matched=%d inserted=%d no_source_detail=%d unmatched=%d\n", len(pages), total.CandidateEvents, total.MatchedEvents, total.ItemsInserted, total.EventsWithoutDetails, total.UnmatchedEvents)
+	return nil
 }
 
 func mpSourceIdentity(summary types.MPExpenseSummary) (string, error) {
