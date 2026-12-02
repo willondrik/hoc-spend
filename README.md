@@ -2,7 +2,7 @@
 
 `hoc-spend` is a Go library for retrieving and parsing publicly disclosed House of Commons of Canada spending data from [ourcommons.ca](https://www.ourcommons.ca/). It is intended for applications that need structured data from the House of Commons proactive-disclosure pages.
 
-The repository provides reusable HTTP, HTML extraction, transformation, normalization, domain-model, and incremental PostgreSQL-loading packages, plus a PostgreSQL bootstrap schema and a frontend data-contract document. It **does not yet provide a complete command-line scraper, an HTTP API, or built-in JSON/CSV export workflow**: [`cmd/scraper/main.go`](./cmd/scraper/main.go) is a placeholder. Consumers are expected to compose the library packages and persist or serialize the returned structs as appropriate.
+The repository provides reusable HTTP, HTML extraction, transformation, normalization, domain-model, and PostgreSQL-loading packages; a runnable scraper CLI; a PostgreSQL bootstrap schema; and a frontend data-contract document. The CLI discovers, parses, loads, and audits House disclosure reports and annual Members' Office Budget snapshots. The repository does **not** provide an HTTP API or a general-purpose JSON/CSV export workflow; consumers can compose the library packages or query the normalized PostgreSQL schema.
 
 ## What it covers
 
@@ -12,7 +12,8 @@ The scraper supports the three proactive-disclosure report domains:
 - **House Administration** — quarterly report discovery and detailed contract, hospitality, and travel expenses.
 - **House Officers** — quarterly report discovery, summary data, and detailed contract, hospitality, and travel expenses.
 
-It also includes helpers for retrieving and parsing MP profile information.
+It also includes helpers for retrieving and parsing MP profile information and
+the annual Members' Office Budget schedule by constituency.
 
 ## How it works
 
@@ -29,6 +30,22 @@ At a high level, an integration follows this sequence:
 6. Serialize, store, or otherwise consume the returned types from `pkg/scraper/types`.
 
 For MP reports, `ExtractSvc.AllMpExpenses` can retrieve the contract, hospitality, and travel URLs concurrently after they have been discovered.
+
+### Annual Members' Office Budget snapshots
+
+The House publishes the Members' Office Budget on one page that is overwritten
+when a new annual schedule takes effect; it does not expose a historical archive.
+Run the dedicated command after applying the schema migration:
+
+```bash
+go run ./cmd/scraper -load-members-office-budget
+```
+
+The parser requires the page's declared effective date, records that year as an
+immutable snapshot, and stores each budget against the canonical constituency
+spelling used by `mp_affiliations`. If that source-declared year is already in
+the database, the command makes no updates. This protects prior snapshots when
+the House page is overwritten and makes pre-release runs harmless.
 
 ### Data transformation
 
@@ -48,10 +65,10 @@ The scraper depends on the markup published by `ourcommons.ca`; markup or disclo
 ## Project layout
 
 ```text
-cmd/scraper/                  Placeholder command package; no runnable CLI yet
+cmd/scraper/                  Runnable CLI for disclosure loading, auditing, enrichment, and budget snapshots
 db/001_initial_schema.sql     psql bootstrap that creates the hoc_spend database and its schema
- docs/database-schema.md       PostgreSQL tables, relationships, views, and loading semantics
- docs/frontend-data-contract.md Client-facing serialized API-shape contract
+docs/database-schema.md       PostgreSQL tables, relationships, views, and loading semantics
+docs/frontend-data-contract.md Recommended client-facing serialized API shapes
 pkg/scraper/extract/          House of Commons HTTP source endpoints and concurrent MP detail retrieval
 pkg/scraper/requests/         HTTP client, timeout, retry, and response-status handling
 pkg/scraper/transform/        HTML-to-domain-model parsers for MPs, administration, and officers
@@ -135,7 +152,7 @@ and then creates the normalized reports, people, expense, supplier, traveller, a
 
 Your PostgreSQL role must be able to create databases. The command respects normal libpq settings such as `PGHOST`, `PGPORT`, `PGUSER`, and `PGPASSWORD`.
 
-This is a **fresh-install script** and intentionally fails if `hoc_spend` already exists. Drop `hoc_spend` before pasting it again. The repository does not yet include a migration runner for changing an existing database.
+This is a **fresh-install script** and intentionally fails if `hoc_spend` already exists. Drop `hoc_spend` before pasting it again. For an existing database, apply the numbered SQL migrations in `db/` manually and in order; the repository does not include an automated migration runner.
 
 #### Hosted database connection
 
@@ -154,7 +171,11 @@ it fails fast instead of allowing a scraper run to begin with an unreachable
 database. Do not commit this connection URL. The repository's `.env` file is
 ignored by Git.
 
-#### Incremental batch loading
+### CLI operations
+
+All CLI operations that access PostgreSQL require `DATABASE_URL` (preferred) or
+`DB_URL`. Running the command without `-apply` is a read-only report-discovery
+check: it prints discovered, new, and existing periods for the selected domain.
 
 #### Routine disclosure updates
 
@@ -199,6 +220,17 @@ go run ./cmd/scraper -apply -all -audit
 
 `-all` re-fetches every currently discovered report, including periods already
 in the database, and ignores `-limit`. It is not the routine update command.
+
+To inspect or load one disclosure domain, use `-domain mp`,
+`-domain administration`, or `-domain officer`. To constrain that operation to
+one House reporting period, supply both `-fiscal-year` and `-fiscal-quarter`:
+
+```bash
+go run ./cmd/scraper -domain mp -apply -audit -fiscal-year 2026 -fiscal-quarter 1
+```
+
+`-audit` requires `-apply`. It compares parsed and persisted values after a
+load; it is not a standalone database audit command.
 
 `pkg/scraper/load` provides an additive loader for source identities already
 represented in the schema:
@@ -308,10 +340,12 @@ and then [`db/010_add_mp_source_identities.sql`](./db/010_add_mp_source_identiti
 and then [`db/011_add_mp_affiliation_provinces.sql`](./db/011_add_mp_affiliation_provinces.sql)
 and then [`db/012_add_advertising_contract_category.sql`](./db/012_add_advertising_contract_category.sql)
 and then [`db/013_add_mp_former_member_status.sql`](./db/013_add_mp_former_member_status.sql)
+and then [`db/014_add_member_office_budgets.sql`](./db/014_add_member_office_budgets.sql)
 once before invoking the detail loaders. The latter adds the
+annual Members' Office Budget snapshot tables. Migration `004` adds the
 `report_subject_expense_reconciliation` view; it compares MP/Officer source
-summary totals with their individually disclosed detail-row totals. The prior
-link migration adds nullable category detail URLs without backfilling data:
+summary totals with their individually disclosed detail-row totals. Migration
+`003` adds nullable category detail URLs without backfilling data:
 Administration URLs belong to each report, while Officer URLs belong to each
 report subject. A new local database initialized with
 `db/001_initial_schema.sql` already has these columns, constraints, and view.
@@ -333,6 +367,23 @@ description and adds a broad normalized category for filtering and aggregation:
 advertising or publicity. It is an auditable proxy for advertising-account
 analysis, not an official House advertising-account total; broader
 `communications` and generic promotional-item descriptions are excluded.
+
+#### Maintenance operations
+
+The following commands are intentionally separate from routine quarterly loads:
+
+| Command | Purpose |
+| --- | --- |
+| `go run ./cmd/scraper -load-members-office-budget` | Fetch and insert the current annual budget snapshot only when its source-declared effective year is not already stored. |
+| `go run ./cmd/scraper -enrich-mp-profiles` | Re-run current-MP profile enrichment without loading reports. |
+| `go run ./cmd/scraper -enrich-former-mp-profiles` | Conservatively backfill missing former-MP profiles using the House search API. |
+| `go run ./cmd/scraper -enrich-former-mp-id 123` | Attempt a historical-profile backfill for one reviewed MP database ID. |
+| `go run ./cmd/scraper -mp-profile-diagnostics /tmp/mp-profile-diagnostics.csv` | Write a diagnostic CSV for MP identities with no public House profile URL. |
+| `go run ./cmd/scraper -consolidate-mp-identities reviewed-merges.csv` | Consolidate reviewed duplicate MP identities from a CSV with the exact header `canonical_mp_id,duplicate_mp_id,profile_url,evidence`. |
+| `go run ./cmd/scraper -backfill-mp-hospitality-items` | Re-fetch MP hospitality pages and add missing supplier items to existing zero-item events. Add `-hospitality-source-url URL` to limit it to one exact source page. |
+
+Each maintenance mode is mutually exclusive with report-loading and report-selection
+flags. The former-profile bulk pass is paced to respect the House search API.
 
 The expected client/API payloads are documented in [`docs/frontend-data-contract.md`](./docs/frontend-data-contract.md).
 
@@ -466,9 +517,8 @@ gofmt -w cmd pkg
 
 ## Current limitations
 
-- There is no wired command-line entry point; `go run ./cmd/scraper` is not a supported way to run a complete scrape.
-- The incremental loader currently persists MP profile identities and disclosure-report index rows. Loading report subjects and detailed expense rows is the next persistence step.
 - There is no implemented HTTP API; `docs/frontend-data-contract.md` defines the recommended serialized contract for one.
+- The CLI is PostgreSQL-backed and writes normalized source data; it does not provide a general JSON/CSV export or browser-facing query API.
 - House Administration summary parsing (`transform.Admins`) is currently a stub; its detailed expense parsers are implemented.
 - HTML selectors target the current House of Commons disclosure pages and need maintenance if their HTML structure changes.
 - Some parsing helpers contain diagnostic output or edge-case handling intended for ongoing scraper development.

@@ -564,3 +564,35 @@ type RetryTask struct {
 	Tasks      ExtractionTasks
 	TaskErrors ExtractionTaskErrors
 }
+
+// MemberOfficeBudget is the House's annual Members' Office Budget schedule.
+// FiscalYear is the calendar year in which the published schedule takes effect.
+type MemberOfficeBudget struct {
+	FiscalYear            int                    `json:"fiscalYear"`
+	EffectiveDate         string                 `json:"effectiveDate"`
+	SourceURL             string                 `json:"sourceUrl"`
+	ElectorSupplements    []ElectorSupplement    `json:"electorSupplements"`
+	GeographicSupplements []GeographicSupplement `json:"geographicSupplements"`
+	Budgets               []ConstituencyBudget   `json:"budgetsByConstituency"`
+}
+
+type ElectorSupplement struct {
+	Electors   string `json:"numElectors"`
+	Supplement int64  `json:"supplement"`
+}
+
+type GeographicSupplement struct {
+	AreaSqKM   string `json:"areaSqKm"`
+	Supplement int64  `json:"supplementAmount"`
+}
+
+type ConstituencyBudget struct {
+	Constituency               string `json:"constituency"`
+	BasicBudget                int64  `json:"basicBudget"`
+	ElectorSupplement          int64  `json:"electorSupplement"`
+	GeographicSupplement       int64  `json:"geographicSupplement"`
+	ScheduleSupplement         int64  `json:"scheduleSupplement"`
+	TotalMemberOperatingBudget int64  `json:"totalMemberOperatingBudget"`
+	MiscExpendituresAccount    int64  `json:"miscExpendituresAccount"`
+	AdvertisingExpensesAccount int64  `json:"advertisingExpensesAccount"`
+}

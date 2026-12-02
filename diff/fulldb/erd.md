@@ -2,7 +2,7 @@
 
 This Mermaid ERD documents the final physical schema represented by
 [`../../db/001_initial_schema.sql`](../../db/001_initial_schema.sql) and
-migrations `002` through `010`. It focuses on primary keys, foreign keys, and
+migrations `002` through `014`. It focuses on primary keys, foreign keys, and
 the durable source-identity fields that matter for joins. For the complete
 column-by-column reference and loading semantics, see
 [`../../docs/database-schema.md`](../../docs/database-schema.md).
@@ -37,6 +37,7 @@ erDiagram
         BIGINT person_id FK, UK
         TEXT source_identity UK
         TEXT profile_url UK
+        BOOLEAN is_former_member
         TEXT province
         BYTEA avatar
         TEXT email
@@ -51,8 +52,40 @@ erDiagram
         BIGINT mp_id FK
         TEXT constituency
         TEXT caucus
+        TEXT province
         DATE effective_from
         DATE effective_to
+    }
+
+    member_office_budget_snapshots {
+        BIGINT id PK
+        INTEGER fiscal_year UK
+        DATE effective_date
+        TEXT source_url
+    }
+
+    member_office_budget_elector_supplements {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT elector_range
+        NUMERIC supplement
+    }
+
+    member_office_budget_geographic_supplements {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT area_sq_km_range
+        NUMERIC supplement
+    }
+
+    member_office_budgets {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT constituency
+        NUMERIC basic_budget
+        NUMERIC total_member_operating_budget
+        NUMERIC misc_expenditures_account
+        NUMERIC advertising_expenses_account
     }
 
     report_subjects {
@@ -202,6 +235,9 @@ erDiagram
 
     people ||--o| mps : "is durable MP identity"
     mps ||--o{ mp_affiliations : "has disclosure affiliations"
+    member_office_budget_snapshots ||--o{ member_office_budget_elector_supplements : "has elector schedule"
+    member_office_budget_snapshots ||--o{ member_office_budget_geographic_supplements : "has geographic schedule"
+    member_office_budget_snapshots ||--o{ member_office_budgets : "has constituency budgets"
     disclosure_reports ||--o{ report_subjects : "contains subjects"
     people o|--o{ report_subjects : "officer subject"
     mp_affiliations o|--o{ report_subjects : "MP subject"

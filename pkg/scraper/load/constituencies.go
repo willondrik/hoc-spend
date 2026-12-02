@@ -10,7 +10,7 @@ import (
 //go:embed constituency_provinces.csv
 var constituencyProvinceCSV string
 
-var constituencyProvinces = mustConstituencyProvinces(constituencyProvinceCSV)
+var constituencyProvinces, canonicalConstituencies = mustConstituencyReference(constituencyProvinceCSV)
 
 // ProvinceForConstituency resolves the province or territory for a House of
 // Commons constituency name. The data is based on the Elections Canada 45th
@@ -23,13 +23,22 @@ func ProvinceForConstituency(constituency string) (string, bool) {
 	return province, found
 }
 
-func mustConstituencyProvinces(source string) map[string]string {
+// CanonicalConstituency returns the source spelling used by MP affiliations for
+// a recognized riding. It accepts harmless House punctuation and whitespace
+// variants while refusing unknown names.
+func CanonicalConstituency(constituency string) (string, bool) {
+	canonical, found := canonicalConstituencies[constituencyKey(constituency)]
+	return canonical, found
+}
+
+func mustConstituencyReference(source string) (map[string]string, map[string]string) {
 	rows, err := csv.NewReader(strings.NewReader(source)).ReadAll()
 	if err != nil {
 		panic(fmt.Sprintf("parse embedded constituency province data: %v", err))
 	}
 
 	provinces := make(map[string]string, len(rows))
+	canonicals := make(map[string]string, len(rows))
 	for rowIndex, row := range rows {
 		if rowIndex == 0 {
 			continue
@@ -46,8 +55,12 @@ func mustConstituencyProvinces(source string) map[string]string {
 			panic(fmt.Sprintf("parse embedded constituency province data: conflicting province for %q", row[0]))
 		}
 		provinces[key] = province
+		if existing, exists := canonicals[key]; exists && existing != strings.TrimSpace(row[0]) {
+			panic(fmt.Sprintf("parse embedded constituency province data: conflicting canonical constituency for %q", row[0]))
+		}
+		canonicals[key] = strings.TrimSpace(row[0])
 	}
-	return provinces
+	return provinces, canonicals
 }
 
 func constituencyKey(value string) string {

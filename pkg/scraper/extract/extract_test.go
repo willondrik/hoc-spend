@@ -106,6 +106,20 @@ func TestSearchMPProfilesStripsHonorificFromQuery(t *testing.T) {
 	}
 }
 
+func TestMembersOfficeBudgetUsesOfficialURL(t *testing.T) {
+	manager := requests.NewRequestManagerWithClient(&http.Client{Transport: testRoundTripper(func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodGet || request.URL.String() != "https://www.ourcommons.ca/boie/en/by-laws-and-policies/mas/members-office-budget" {
+			t.Fatalf("request = %s %s, want official members-office-budget URL", request.Method, request.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})})
+	response, err := NewSvc(manager).MembersOfficeBudget()
+	if err != nil {
+		t.Fatalf("MembersOfficeBudget() error = %v", err)
+	}
+	defer response.Body.Close()
+}
+
 type testRoundTripper func(*http.Request) (*http.Response, error)
 
 func (fn testRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {

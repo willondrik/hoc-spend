@@ -139,6 +139,41 @@ func TestProvinceForConstituency(t *testing.T) {
 	}
 }
 
+func TestCanonicalConstituency(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+		found bool
+	}{
+		{input: "Taiaiako'n–Parkdale–High Park", want: "Taiaiako'n—Parkdale—High Park", found: true},
+		{input: "  Gaspésie–Les Îles-de-la-Madeleine–Listuguj ", want: "Gaspésie—Les Îles-de-la-Madeleine—Listuguj", found: true},
+		{input: "Unknown Riding", found: false},
+	}
+	for _, test := range tests {
+		got, found := CanonicalConstituency(test.input)
+		if got != test.want || found != test.found {
+			t.Fatalf("CanonicalConstituency(%q) = (%q, %t), want (%q, %t)", test.input, got, found, test.want, test.found)
+		}
+	}
+}
+
+func TestCanonicalBudgetRows(t *testing.T) {
+	rows, err := canonicalBudgetRows([]types.ConstituencyBudget{{Constituency: "Taiaiako'n–Parkdale–High Park"}})
+	if err != nil {
+		t.Fatalf("canonicalBudgetRows() error = %v", err)
+	}
+	if len(rows) != 1 || rows[0].Constituency != "Taiaiako'n—Parkdale—High Park" {
+		t.Fatalf("canonicalBudgetRows() = %#v, want canonical constituency", rows)
+	}
+
+	if _, err := canonicalBudgetRows([]types.ConstituencyBudget{{Constituency: "Unknown Riding"}}); err == nil {
+		t.Fatal("canonicalBudgetRows() error = nil, want unknown-constituency error")
+	}
+	if _, err := canonicalBudgetRows([]types.ConstituencyBudget{{Constituency: "Taiaiako'n–Parkdale–High Park"}, {Constituency: "Taiaiako'n—Parkdale—High Park"}}); err == nil {
+		t.Fatal("canonicalBudgetRows() error = nil, want duplicate normalized constituency error")
+	}
+}
+
 func TestUniqueReports(t *testing.T) {
 	reports := []types.ExpenditureReport{
 		{FiscalYear: 2025, FiscalQuarter: 1, URL: " https://example.test/q1 "},

@@ -27,6 +27,7 @@ func TestRunOptionsValidate(t *testing.T) {
 		{name: "MP profile diagnostics", opts: runOptions{domain: "all", mpProfileDiagnostics: "/tmp/diagnostics.csv", limit: 1}, want: true},
 		{name: "MP identity consolidation", opts: runOptions{domain: "all", mpIdentityMerges: "/tmp/merges.csv", limit: 1}, want: true},
 		{name: "MP hospitality item backfill", opts: runOptions{domain: "all", backfillMPHospitalityItems: true, limit: 1}, want: true},
+		{name: "members office budget", opts: runOptions{domain: "all", loadMembersOfficeBudget: true, limit: 1}, want: true},
 		{name: "targeted MP hospitality item backfill", opts: runOptions{domain: "all", backfillMPHospitalityItems: true, hospitalitySourceURL: "https://www.ourcommons.ca/proactivedisclosure/en/members/hospitality/2027/1/example", limit: 1}, want: true},
 		{name: "audit without apply", opts: runOptions{domain: "all", audit: true, limit: 1}},
 		{name: "negative limit", opts: runOptions{domain: "administration", limit: -1}},
@@ -38,6 +39,8 @@ func TestRunOptionsValidate(t *testing.T) {
 		{name: "negative former MP ID", opts: runOptions{domain: "all", enrichFormerMPID: -1, limit: 1}},
 		{name: "hospitality source URL without backfill", opts: runOptions{domain: "all", hospitalitySourceURL: "https://example.test/hospitality", limit: 1}},
 		{name: "hospitality backfill with apply", opts: runOptions{domain: "all", apply: true, backfillMPHospitalityItems: true, limit: 1}},
+		{name: "members office budget with apply", opts: runOptions{domain: "all", apply: true, loadMembersOfficeBudget: true, limit: 1}},
+		{name: "members office budget with fiscal period", opts: runOptions{domain: "all", loadMembersOfficeBudget: true, fiscalYear: 2026, fiscalQuarter: 1, limit: 1}},
 	}
 
 	for _, test := range tests {

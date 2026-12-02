@@ -1,7 +1,7 @@
 # Database schema and relationships
 
 This document describes the PostgreSQL schema used by `hoc-spend` after the
-fresh-install schema and migrations `002` through `010` have been applied. The
+fresh-install schema and migrations `002` through `014` have been applied. The
 authoritative DDL is [`../db/001_initial_schema.sql`](../db/001_initial_schema.sql);
 existing databases must also receive each applicable numbered migration in
 `db/`.
@@ -36,6 +36,10 @@ people ── 0..1 mps ──< mp_affiliations ──< report_subjects >── d
   └──< officer_travel_expenses
 
 disclosure_reports ──< Administration contract / hospitality / travel tables
+
+member_office_budget_snapshots ──< member_office_budgets
+                                ├──< member_office_budget_elector_supplements
+                                └──< member_office_budget_geographic_supplements
 ```
 
 `report_subjects` is polymorphic by `subject_kind`:
@@ -101,6 +105,29 @@ unknown constituency is a loader error, rather than a nullable analytics value.
 The unique key is `(mp_id,
 constituency, caucus)`. `effective_from` and `effective_to` are available for
 temporal context when source data supports it.
+
+### Annual Members' Office Budget tables
+
+The House publishes the Members' Office Budget as a single current page and
+overwrites it annually; it does not provide a historic report index. The scraper
+therefore reads the source-declared effective date and inserts an immutable row
+in `member_office_budget_snapshots`, uniquely keyed by its effective calendar
+year. It never updates an existing snapshot for that year.
+
+`member_office_budgets` stores one complete annual budget allocation per
+canonical constituency. Its `constituency` value is resolved through the same
+embedded constituency reference used by `mp_affiliations`, so client queries can
+join on exact text. An unknown or duplicate-after-normalization source label is
+a load error rather than a partial/non-joinable row. The two published general
+supplement schedules are retained in `member_office_budget_elector_supplements`
+and `member_office_budget_geographic_supplements`.
+
+| Table | Parent | Key data and uniqueness |
+| --- | --- | --- |
+| `member_office_budget_snapshots` | none | One source-declared effective calendar year, with source URL and scrape timestamp. Unique `fiscal_year`. |
+| `member_office_budget_elector_supplements` | snapshot | Published elector range and supplement. Unique `(snapshot_id, elector_range)`. |
+| `member_office_budget_geographic_supplements` | snapshot | Published geographic-area range and supplement. Unique `(snapshot_id, area_sq_km_range)`. |
+| `member_office_budgets` | snapshot | Canonical constituency allocation and all published account values. Unique `(snapshot_id, constituency)`. |
 
 ### `report_subjects`
 
@@ -209,12 +236,33 @@ their subject disclosure and a traveller row, which would double-count it.
   A successful MP-inclusive `-apply` runs enrichment after report loading;
   `-enrich-mp-profiles` reruns only that pass.
 - A database created before the current bootstrap must apply all migrations,
-  especially `010_add_mp_source_identities.sql`,
+  including `010_add_mp_source_identities.sql`,
   `011_add_mp_affiliation_provinces.sql`, and
   `012_add_advertising_contract_category.sql`; the current MP loader requires
   `mps.source_identity` and a resolved historical affiliation province.
+  `013_add_mp_former_member_status.sql` records parsed former-member status,
+  while `014_add_member_office_budgets.sql` is required before loading annual
+  Members' Office Budget snapshots.
+- The annual `-load-members-office-budget` command is independent of quarterly
+  report loading. It inserts only a missing source-declared year and leaves an
+  existing annual snapshot untouched.
 
 ## Operational checks
+
+Inspect annual Members' Office Budget snapshots and their constituency totals:
+
+```sql
+SELECT
+    s.fiscal_year,
+    s.effective_date,
+    s.source_url,
+    count(b.id) AS constituency_count,
+    sum(b.total_member_operating_budget) AS total_member_operating_budget
+FROM member_office_budget_snapshots AS s
+JOIN member_office_budgets AS b ON b.snapshot_id = s.id
+GROUP BY s.id, s.fiscal_year, s.effective_date, s.source_url
+ORDER BY s.fiscal_year DESC;
+```
 
 Count current MP profile enrichment:
 

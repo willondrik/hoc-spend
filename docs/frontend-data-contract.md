@@ -2,7 +2,7 @@
 
 This document defines the **recommended serialized API shapes** a client should consume from `hoc-spend` data. It is derived from the parsed outputs in [`pkg/scraper/types/types.go`](../pkg/scraper/types/types.go), not from raw database rows.
 
-The repository includes a normalized PostgreSQL bootstrap schema in [`db/001_initial_schema.sql`](../db/001_initial_schema.sql), but it does **not** yet include an HTTP API or Go persistence layer. When one is implemented, it should map SQL `snake_case` columns to the `camelCase` names below rather than expose database rows directly.
+The repository includes a normalized PostgreSQL bootstrap schema in [`db/001_initial_schema.sql`](../db/001_initial_schema.sql), PostgreSQL loader packages, and a CLI that loads and audits source data. It does **not** include an HTTP API. Any API implementation should map SQL `snake_case` columns to the `camelCase` names below rather than expose database rows directly.
 
 ## Scope and conventions
 
@@ -86,6 +86,47 @@ interface ReportListResponse {
 ```
 
 Each report represents one fiscal quarter in one House of Commons disclosure domain. `fiscalYear` is derived from the reporting period’s start year by the scraper.
+
+## Annual Members' Office Budget
+
+```ts
+interface MemberOfficeBudget {
+  /** Calendar year in which this annual schedule took effect. */
+  fiscalYear: number;
+  effectiveDate: ISODate;
+  sourceUrl: string;
+  electorSupplements: ElectorSupplement[];
+  geographicSupplements: GeographicSupplement[];
+  budgetsByConstituency: ConstituencyBudget[];
+}
+
+interface ElectorSupplement {
+  numElectors: string;
+  supplement: Money;
+}
+
+interface GeographicSupplement {
+  areaSqKm: string;
+  supplementAmount: Money;
+}
+
+interface ConstituencyBudget {
+  /** Canonical spelling shared with MP affiliation records. */
+  constituency: string;
+  basicBudget: Money;
+  electorSupplement: Money;
+  geographicSupplement: Money;
+  scheduleSupplement: Money;
+  totalMemberOperatingBudget: Money;
+  miscExpendituresAccount: Money;
+  advertisingExpensesAccount: Money;
+}
+```
+
+The House overwrites this source page annually and has no published historical
+archive. The implemented loader stores immutable snapshots keyed by the source
+page's declared effective calendar year. API responses should expose those stored
+snapshots, not re-query the live page for an older year.
 
 ## MP summaries and detail
 
@@ -393,6 +434,7 @@ interface MpProfileDetail {
 | List officers for a period | `ListResponse<OfficerExpenseSummary>` |
 | Officer quarterly drill-down | `DetailResponse<{ summary: OfficerExpenseSummary; details: { contractExpenses: OfficerContractExpense[]; hospitalityExpenses: OfficerHospitalityExpense[]; travelExpenses: OfficerTravelExpense[] } }>` |
 | Optional MP bio/contact profile | `DetailResponse<MpProfileDetail>` |
+| Annual Members' Office Budget snapshot | `DetailResponse<MemberOfficeBudget>` |
 
 ## Known limitations to surface in the UI
 

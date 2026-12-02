@@ -91,6 +91,48 @@ CREATE TABLE IF NOT EXISTS mp_affiliations (
     CONSTRAINT mp_affiliations_mp_constituency_caucus_key UNIQUE (mp_id, constituency, caucus)
 );
 
+-- The Members' Office Budget page is one annual, overwritten House page rather
+-- than a historical archive. Snapshots are therefore append-only by the
+-- source-declared effective-year; a later run must not overwrite a stored year.
+CREATE TABLE IF NOT EXISTS member_office_budget_snapshots (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    fiscal_year INTEGER NOT NULL UNIQUE CHECK (fiscal_year BETWEEN 1867 AND 9999),
+    effective_date DATE NOT NULL,
+    source_url TEXT NOT NULL,
+    scraped_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS member_office_budget_elector_supplements (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    snapshot_id BIGINT NOT NULL REFERENCES member_office_budget_snapshots(id) ON DELETE CASCADE,
+    elector_range TEXT NOT NULL,
+    supplement NUMERIC(14, 2) NOT NULL,
+    CONSTRAINT member_office_budget_elector_supplements_key UNIQUE (snapshot_id, elector_range)
+);
+
+CREATE TABLE IF NOT EXISTS member_office_budget_geographic_supplements (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    snapshot_id BIGINT NOT NULL REFERENCES member_office_budget_snapshots(id) ON DELETE CASCADE,
+    area_sq_km_range TEXT NOT NULL,
+    supplement NUMERIC(14, 2) NOT NULL,
+    CONSTRAINT member_office_budget_geographic_supplements_key UNIQUE (snapshot_id, area_sq_km_range)
+);
+
+CREATE TABLE IF NOT EXISTS member_office_budgets (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    snapshot_id BIGINT NOT NULL REFERENCES member_office_budget_snapshots(id) ON DELETE CASCADE,
+    constituency TEXT NOT NULL,
+    basic_budget NUMERIC(14, 2) NOT NULL,
+    elector_supplement NUMERIC(14, 2) NOT NULL,
+    geographic_supplement NUMERIC(14, 2) NOT NULL,
+    schedule_supplement NUMERIC(14, 2) NOT NULL,
+    total_member_operating_budget NUMERIC(14, 2) NOT NULL,
+    misc_expenditures_account NUMERIC(14, 2) NOT NULL,
+    advertising_expenses_account NUMERIC(14, 2) NOT NULL,
+    CONSTRAINT member_office_budgets_snapshot_constituency_key UNIQUE (snapshot_id, constituency)
+);
+
 -- A report subject is the person/office whose quarterly summary is disclosed.
 -- Administration detail reports currently have no parsed subject summary, so
 -- their detail entries attach directly to disclosure_reports instead.
@@ -384,6 +426,7 @@ CREATE INDEX IF NOT EXISTS disclosure_reports_domain_period_idx
     ON disclosure_reports (domain, fiscal_year DESC, fiscal_quarter DESC);
 CREATE INDEX IF NOT EXISTS mp_affiliations_mp_idx ON mp_affiliations (mp_id);
 CREATE INDEX IF NOT EXISTS mp_affiliations_province_idx ON mp_affiliations (province);
+CREATE INDEX IF NOT EXISTS member_office_budgets_constituency_idx ON member_office_budgets (constituency);
 CREATE INDEX IF NOT EXISTS report_subjects_report_idx ON report_subjects (report_id);
 CREATE INDEX IF NOT EXISTS report_subjects_person_idx ON report_subjects (person_id);
 CREATE INDEX IF NOT EXISTS report_subjects_mp_affiliation_idx ON report_subjects (mp_affiliation_id);

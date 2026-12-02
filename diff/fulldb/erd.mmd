@@ -29,6 +29,8 @@ erDiagram
         BIGINT person_id FK, UK
         TEXT province
         TEXT profile_url
+        TEXT source_identity
+        BOOLEAN is_former_member
         BYTEA avatar
         TEXT email
         TEXT website
@@ -44,10 +46,47 @@ erDiagram
         BIGINT mp_id FK
         TEXT constituency
         TEXT caucus
+        TEXT province
         DATE effective_from
         DATE effective_to
         TIMESTAMPTZ created_at
         TIMESTAMPTZ updated_at
+    }
+
+    member_office_budget_snapshots {
+        BIGINT id PK
+        INTEGER fiscal_year
+        DATE effective_date
+        TEXT source_url
+        TIMESTAMPTZ scraped_at
+        TIMESTAMPTZ created_at
+    }
+
+    member_office_budget_elector_supplements {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT elector_range
+        NUMERIC_14_2 supplement
+    }
+
+    member_office_budget_geographic_supplements {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT area_sq_km_range
+        NUMERIC_14_2 supplement
+    }
+
+    member_office_budgets {
+        BIGINT id PK
+        BIGINT snapshot_id FK
+        TEXT constituency
+        NUMERIC_14_2 basic_budget
+        NUMERIC_14_2 elector_supplement
+        NUMERIC_14_2 geographic_supplement
+        NUMERIC_14_2 schedule_supplement
+        NUMERIC_14_2 total_member_operating_budget
+        NUMERIC_14_2 misc_expenditures_account
+        NUMERIC_14_2 advertising_expenses_account
     }
 
     report_subjects {
@@ -280,6 +319,9 @@ erDiagram
 
     people ||--o| mps : "has MP profile"
     mps ||--o{ mp_affiliations : "has affiliations"
+    member_office_budget_snapshots ||--o{ member_office_budget_elector_supplements : "has elector schedule"
+    member_office_budget_snapshots ||--o{ member_office_budget_geographic_supplements : "has geographic schedule"
+    member_office_budget_snapshots ||--o{ member_office_budgets : "has constituency budgets"
     disclosure_reports ||--o{ report_subjects : "has subjects"
     people o|--o{ report_subjects : "is officer subject"
     mp_affiliations o|--o{ report_subjects : "is MP subject"

@@ -67,6 +67,12 @@ func (s *ExtractSvc) MpReports() (*http.Response, error) {
 	return resp, nil
 }
 
+// MembersOfficeBudget fetches the current annual Members' Office Budget page.
+func (s *ExtractSvc) MembersOfficeBudget() (*http.Response, error) {
+	const URL = "https://www.ourcommons.ca/boie/en/by-laws-and-policies/mas/members-office-budget"
+	return s.rm.Get(URL)
+}
+
 // Returns a Member of Parliament's profile URL
 func (s *ExtractSvc) MpProfileUrl() (*http.Response, error) {
 	const URL = "https://www.ourcommons.ca/Members/en/search"
