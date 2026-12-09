@@ -299,7 +299,7 @@ func Name(fullName string, mp *types.MPExpenseSummary) {
 		lastName = "Vacant"
 
 	default:
-		formattedStr := stripHonorific(strings.TrimSpace(fullName))
+		formattedStr := StripHonorific(strings.TrimSpace(fullName))
 
 		// Check if the name contains a comma before splitting
 		if strings.Contains(formattedStr, ", ") {
@@ -494,7 +494,7 @@ func TravellerName(name string) types.PersonName {
 }
 
 func travellerPersonName(name string) types.PersonName {
-	name = stripHonorific(strings.TrimSpace(name))
+	name = StripHonorific(strings.TrimSpace(name))
 	if name == "" || strings.EqualFold(name, "Not Listed") || isGenericTravellerLabel(name) {
 		return types.PersonName{}
 	}
@@ -512,7 +512,11 @@ func travellerPersonName(name string) types.PersonName {
 	return types.PersonName{FirstName: parts[0], LastName: strings.Join(parts[1:], " ")}
 }
 
-func stripHonorific(name string) string {
+// StripHonorific removes House display honorifics from the beginning of a name.
+// Disclosure pages use these prefixes inconsistently, while person identities
+// must use the same canonical given and family names across MP and Officer data.
+func StripHonorific(name string) string {
+	name = strings.TrimSpace(name)
 	for _, honorific := range []string{"The Right Hon.", "Right Hon.", "The Hon.", "Hon.", "Honourable", "Honorable"} {
 		if len(name) > len(honorific) && strings.EqualFold(name[:len(honorific)], honorific) && unicode.IsSpace(rune(name[len(honorific)])) {
 			return strings.TrimSpace(name[len(honorific):])

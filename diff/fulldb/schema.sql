@@ -147,7 +147,10 @@ CREATE TABLE IF NOT EXISTS report_subjects (
     mp_affiliation_id BIGINT REFERENCES mp_affiliations(id) ON DELETE RESTRICT,
     subject_kind TEXT NOT NULL CHECK (subject_kind IN ('mp', 'officer')),
     caucus TEXT,
-    role TEXT,
+    -- House Officer disclosures identify a subject by person and assignment.
+    -- MPs use mp_affiliation_id instead, so the officer uniqueness rule is a
+    -- partial index below rather than a table-wide constraint.
+    role TEXT NOT NULL DEFAULT '',
     salaries NUMERIC(14, 2) NOT NULL DEFAULT 0,
     travel_total NUMERIC(14, 2) NOT NULL DEFAULT 0,
     hospitality_total NUMERIC(14, 2) NOT NULL DEFAULT 0,
@@ -165,9 +168,12 @@ CREATE TABLE IF NOT EXISTS report_subjects (
         (subject_kind = 'mp' AND mp_affiliation_id IS NOT NULL AND person_id IS NULL)
         OR (subject_kind = 'officer' AND person_id IS NOT NULL AND mp_affiliation_id IS NULL)
     ),
-    CONSTRAINT report_subjects_report_person_key UNIQUE (report_id, person_id),
     CONSTRAINT report_subjects_report_mp_affiliation_key UNIQUE (report_id, mp_affiliation_id)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS report_subjects_officer_report_person_role_key
+    ON report_subjects (report_id, person_id, role)
+    WHERE subject_kind = 'officer';
 
 CREATE TABLE IF NOT EXISTS mp_contract_expenses (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

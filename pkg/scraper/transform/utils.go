@@ -3,27 +3,17 @@ package transform
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/willondrik/hoc-spend/pkg/scraper/types"
+	"github.com/willondrik/hoc-spend/pkg/scraper/utils"
 )
-
-func removeHonorifics(s string) string {
-	s = strings.TrimSpace(s)
-	for _, honorific := range []string{"The Right Hon.", "Right Hon.", "The Hon.", "Hon.", "Honourable", "Honorable"} {
-		if len(s) > len(honorific) && strings.EqualFold(s[:len(honorific)], honorific) && unicode.IsSpace(rune(s[len(honorific)])) {
-			return strings.TrimSpace(s[len(honorific):])
-		}
-	}
-	return s
-}
 
 // parseCommaName parses names of the form "Last, First".
 //
 // It also supports a 3-part comma form observed in officer travel pages
 // (e.g. "Last Part1, Last Part2, First").
 func parseCommaName(name string) types.PersonName {
-	name = removeHonorifics(name)
+	name = utils.StripHonorific(name)
 	parts := strings.Split(name, ", ")
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])

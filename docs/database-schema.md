@@ -1,7 +1,7 @@
 # Database schema and relationships
 
 This document describes the PostgreSQL schema used by `hoc-spend` after the
-fresh-install schema and migrations `002` through `014` have been applied. The
+fresh-install schema and migrations `002` through `016` have been applied. The
 authoritative DDL is [`../db/001_initial_schema.sql`](../db/001_initial_schema.sql);
 existing databases must also receive each applicable numbered migration in
 `db/`.
@@ -16,8 +16,8 @@ The model has three disclosure domains:
   each subject has contract, hospitality, and travel details.
 - **Administration**: a quarterly report owns its detail records directly;
   Administration source pages do not expose a comparable per-person summary.
-- **Officer**: a quarterly report contains officer subjects; each subject owns
-  contract, hospitality, and travel details.
+- **Officer**: a quarterly report contains officer person-role assignments;
+  each assignment owns contract, hospitality, and travel details.
 
 `people` is the normalized name record used for officers and identifiable
 travellers. `mps` is a one-to-one MP extension of `people`, with a durable
@@ -135,7 +135,7 @@ The source summary row for an MP or House Officer in a quarterly report.
 
 | Column group | Meaning |
 | --- | --- |
-| identity | `report_id` plus either `mp_affiliation_id` (MP) or `person_id` (officer). Unique constraints prevent duplicate subjects within a report. |
+| identity | MPs are unique by `report_id, mp_affiliation_id`. House Officers are unique by `report_id, person_id, role`, using an officer-only partial unique index because one person can hold multiple disclosed roles in a quarter. |
 | summary values | `salaries`, `travel_total`, `hospitality_total`, and `contract_total` are the House summary totals, not recomputed values. |
 | source links | `source_url`, category `*_source_url`, and `*_csv_url` identify the pages used to parse this subject's detail records. |
 | `caucus`, `role` | Source summary metadata. |

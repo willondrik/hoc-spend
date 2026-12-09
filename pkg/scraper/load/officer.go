@@ -14,6 +14,29 @@ type OfficerReportSubject struct {
 	Expenses types.OfficerExpenses
 }
 
+// ResetOfficerReport deletes every House Officer person-role assignment and its
+// cascading detail records for one existing fiscal period. The disclosure report
+// header remains so a following -apply -all run can rebuild the period from the
+// House source without touching other domains.
+func (l *Loader) ResetOfficerReport(ctx context.Context, fiscalYear, fiscalQuarter int) (int64, error) {
+	if fiscalYear < 1867 || fiscalQuarter < 1 || fiscalQuarter > 4 {
+		return 0, fmt.Errorf("reset officer report: invalid fiscal period FY%d Q%d", fiscalYear, fiscalQuarter)
+	}
+
+	tag, err := l.pool.Exec(ctx, `
+DELETE FROM report_subjects
+USING disclosure_reports
+WHERE report_subjects.report_id = disclosure_reports.id
+  AND disclosure_reports.domain = 'officer'
+  AND disclosure_reports.fiscal_year = $1
+  AND disclosure_reports.fiscal_quarter = $2
+  AND report_subjects.subject_kind = 'officer'`, fiscalYear, fiscalQuarter)
+	if err != nil {
+		return 0, fmt.Errorf("reset officer report FY%d Q%d: %w", fiscalYear, fiscalQuarter, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // LoadOfficerReport writes a complete House Officer report and all supplied
 // officer subjects/details in one transaction. It inserts missing rows only.
 func (l *Loader) LoadOfficerReport(ctx context.Context, report types.ExpenditureReport, subjects []OfficerReportSubject) (DetailLoadResult, error) {
@@ -59,7 +82,7 @@ INSERT INTO report_subjects (
     hospitality_csv_url, contract_csv_url
 )
 VALUES ($1, $2, 'officer', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-ON CONFLICT (report_id, person_id) DO UPDATE SET
+ON CONFLICT (report_id, person_id, role) WHERE subject_kind = 'officer' DO UPDATE SET
     caucus = EXCLUDED.caucus,
     role = EXCLUDED.role,
     salaries = EXCLUDED.salaries,

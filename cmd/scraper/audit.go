@@ -179,12 +179,13 @@ func auditMPPersisted(ctx context.Context, pool *pgxpool.Pool, report types.Expe
 }
 
 func auditOfficerPersisted(ctx context.Context, pool *pgxpool.Pool, report types.ExpenditureReport, subjects []load.OfficerReportSubject) auditResult {
-	uniquePeople := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		name := subject.Summary.Name
-		uniquePeople[strings.ToLower(strings.TrimSpace(name.FirstName))+"\x1f"+strings.ToLower(strings.TrimSpace(name.LastName))] = struct{}{}
-	}
-	return auditPersistedSubjects(ctx, pool, load.ReportDomainOfficer, report, len(uniquePeople), nil)
+	// A House Officer summary is a person-role assignment. The same person can
+	// legitimately appear in several roles in a single quarterly report.
+	return auditPersistedSubjects(ctx, pool, load.ReportDomainOfficer, report, officerPersistedSubjectCount(subjects), nil)
+}
+
+func officerPersistedSubjectCount(subjects []load.OfficerReportSubject) int {
+	return len(subjects)
 }
 
 func auditPersistedSubjects(ctx context.Context, pool *pgxpool.Pool, domain load.ReportDomain, report types.ExpenditureReport, expectedSubjects int, sourceIdentities []string) auditResult {

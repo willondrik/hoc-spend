@@ -58,3 +58,15 @@ func TestAuditOfficerParsed(t *testing.T) {
 		t.Fatalf("auditOfficerParsed() mismatch = %+v, want one warning", got)
 	}
 }
+
+func TestOfficerPersistedAuditCountsEveryPersonRoleAssignment(t *testing.T) {
+	subjects := []load.OfficerReportSubject{
+		{Summary: types.OfficerExpenseSummary{Name: types.PersonName{FirstName: "Andrew", LastName: "Scheer"}, Role: "Leader, Official Opposition"}},
+		{Summary: types.OfficerExpenseSummary{Name: types.PersonName{FirstName: "Andrew", LastName: "Scheer"}, Role: "Stornoway"}},
+		{Summary: types.OfficerExpenseSummary{Name: types.PersonName{FirstName: "Andrew", LastName: "Scheer"}, Role: "National Caucus Research Office, Official Opposition"}},
+	}
+
+	if got := officerPersistedSubjectCount(subjects); got != 3 {
+		t.Fatalf("officerPersistedSubjectCount() = %d, want 3 person-role assignments", got)
+	}
+}

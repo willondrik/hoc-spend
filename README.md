@@ -232,6 +232,27 @@ go run ./cmd/scraper -domain mp -apply -audit -fiscal-year 2026 -fiscal-quarter 
 `-audit` requires `-apply`. It compares parsed and persisted values after a
 load; it is not a standalone database audit command.
 
+#### Repairing House Officer role-overwrite data
+
+House Officer summary rows are person-role assignments: the same person can
+legitimately occur more than once in a reporting period under different roles.
+Migration `015` changes the stored identity from person-only to person plus
+role. Historical officer periods imported before that migration must be reset
+before being reloaded, because their detail rows may have accumulated beneath a
+single overwritten person-only subject.
+
+For example, to repair `2025-Q2` (July 1 through September 30, 2025), first
+apply migration `015`, then run these commands separately:
+
+```bash
+go run ./cmd/scraper -reset-officer-report -domain officer -fiscal-year 2025 -fiscal-quarter 2
+go run ./cmd/scraper -domain officer -apply -all -audit -fiscal-year 2025 -fiscal-quarter 2
+```
+
+The reset deletes only House Officer subjects for the selected period and their
+cascading House Officer expense details. It retains the quarterly report header
+and does not affect MP or House Administration records.
+
 `pkg/scraper/load` provides an additive loader for source identities already
 represented in the schema:
 
@@ -341,8 +362,13 @@ and then [`db/011_add_mp_affiliation_provinces.sql`](./db/011_add_mp_affiliation
 and then [`db/012_add_advertising_contract_category.sql`](./db/012_add_advertising_contract_category.sql)
 and then [`db/013_add_mp_former_member_status.sql`](./db/013_add_mp_former_member_status.sql)
 and then [`db/014_add_member_office_budgets.sql`](./db/014_add_member_office_budgets.sql)
-once before invoking the detail loaders. The latter adds the
-annual Members' Office Budget snapshot tables. Migration `004` adds the
+and then [`db/015_fix_officer_subject_role_identity.sql`](./db/015_fix_officer_subject_role_identity.sql)
+and then [`db/016_normalize_officer_person_honorifics.sql`](./db/016_normalize_officer_person_honorifics.sql)
+once before invoking the detail loaders. Migration `014` adds the annual
+Members' Office Budget snapshot tables, migration `015` corrects House Officer
+subject identity to person plus role, and migration `016` removes House display
+honorifics from existing Officer person names so they use the same canonical
+formatting as MPs. Migration `004` adds the
 `report_subject_expense_reconciliation` view; it compares MP/Officer source
 summary totals with their individually disclosed detail-row totals. Migration
 `003` adds nullable category detail URLs without backfilling data:
@@ -381,6 +407,7 @@ The following commands are intentionally separate from routine quarterly loads:
 | `go run ./cmd/scraper -mp-profile-diagnostics /tmp/mp-profile-diagnostics.csv` | Write a diagnostic CSV for MP identities with no public House profile URL. |
 | `go run ./cmd/scraper -consolidate-mp-identities reviewed-merges.csv` | Consolidate reviewed duplicate MP identities from a CSV with the exact header `canonical_mp_id,duplicate_mp_id,profile_url,evidence`. |
 | `go run ./cmd/scraper -backfill-mp-hospitality-items` | Re-fetch MP hospitality pages and add missing supplier items to existing zero-item events. Add `-hospitality-source-url URL` to limit it to one exact source page. |
+| `go run ./cmd/scraper -reset-officer-report -domain officer -fiscal-year YYYY -fiscal-quarter N` | Delete one House Officer period's subjects and cascading detail rows before a role-aware reimport. Run the targeted `-apply -all -audit` command afterward. |
 
 Each maintenance mode is mutually exclusive with report-loading and report-selection
 flags. The former-profile bulk pass is paced to respect the House search API.
