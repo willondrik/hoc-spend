@@ -360,11 +360,20 @@ func adminParseSuppliers(suppliers string) []string {
 	if suppliers == "" {
 		return nil
 	}
-	if !strings.Contains(suppliers, ",") {
-		return []string{suppliers}
+
+	parts := []string{suppliers}
+	if strings.Contains(suppliers, ",") {
+		parts = strings.Split(suppliers, ", ")
 	}
-	parts := strings.Split(suppliers, ", ")
-	return parts
+
+	normalized := make([]string, 0, len(parts))
+	for _, supplier := range parts {
+		supplier = utils.NormalizeSupplierName(supplier)
+		if supplier != "" {
+			normalized = append(normalized, supplier)
+		}
+	}
+	return normalized
 }
 
 func adminAttendance(attendance string) int {

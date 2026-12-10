@@ -364,11 +364,14 @@ and then [`db/013_add_mp_former_member_status.sql`](./db/013_add_mp_former_membe
 and then [`db/014_add_member_office_budgets.sql`](./db/014_add_member_office_budgets.sql)
 and then [`db/015_fix_officer_subject_role_identity.sql`](./db/015_fix_officer_subject_role_identity.sql)
 and then [`db/016_normalize_officer_person_honorifics.sql`](./db/016_normalize_officer_person_honorifics.sql)
+and then [`db/017_normalize_reviewed_supplier_names.sql`](./db/017_normalize_reviewed_supplier_names.sql)
 once before invoking the detail loaders. Migration `014` adds the annual
 Members' Office Budget snapshot tables, migration `015` corrects House Officer
 subject identity to person plus role, and migration `016` removes House display
 honorifics from existing Officer person names so they use the same canonical
-formatting as MPs. Migration `004` adds the
+formatting as MPs. Migration `017` backfills reviewed supplier spelling,
+punctuation, accent, and bilingual-label aliases; the parser applies the same
+rules to all incoming supplier fields. Migration `004` adds the
 `report_subject_expense_reconciliation` view; it compares MP/Officer source
 summary totals with their individually disclosed detail-row totals. Migration
 `003` adds nullable category detail URLs without backfilling data:

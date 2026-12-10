@@ -38,6 +38,27 @@ func TestContractSupplierNormalizationAcrossDomains(t *testing.T) {
 	})
 }
 
+func TestAdministrationHospitalitySupplierNormalization(t *testing.T) {
+	doc := supplierDocument(t, `<table class="table expenses table-striped" summary="Hospitality Events"><tbody>
+		<tr><td>E-1</td><td>Host</td><td>Meeting</td><td>2026-01-01</td><td>$10.00</td></tr>
+		<tr><td>
+			<p aria-labelledby="Suppliers">  Canada Post – Postes Canada,   Mail Chimp </p>
+			<p aria-labelledby="TotalAttendees">1</p>
+		</td></tr>
+	</tbody></table>`)
+
+	expenses, err := AdminHospitalityExpenses(doc)
+	if err != nil {
+		t.Fatalf("AdminHospitalityExpenses() error = %v", err)
+	}
+	if len(expenses) != 1 {
+		t.Fatalf("expense count = %d, want 1", len(expenses))
+	}
+	if got, want := strings.Join(expenses[0].Suppliers, "|"), "Canada Post / Postes Canada|Mailchimp"; got != want {
+		t.Fatalf("hospitality suppliers = %q, want %q", got, want)
+	}
+}
+
 func supplierDocument(t *testing.T, html string) *goquery.Document {
 	t.Helper()
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))

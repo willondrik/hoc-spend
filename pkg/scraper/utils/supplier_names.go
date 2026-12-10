@@ -585,6 +585,67 @@ var SupplierNameCases = map[string]string{
 	"Club De Petanque Des Carrières":                                            "Club De Pétanque Des Carrières",
 }
 
+// reviewedSupplierNameCases contains high-confidence aliases identified by the
+// production supplier audit after the generated validation report was produced.
+// Each mapping is limited to spelling, whitespace, punctuation, accent, or
+// bilingual-separator variation; entity and legal-name merges remain excluded.
+var reviewedSupplierNameCases = map[string]string{
+	"Bell Canada*":                            "Bell Canada",
+	"Bellaliant":                              "Bell Aliant",
+	"Canada Post – Postes Canada":             "Canada Post / Postes Canada",
+	"Canada Post /Postes Canada":              "Canada Post / Postes Canada",
+	"Canada Post — Postes Canada":             "Canada Post / Postes Canada",
+	"Canadiantire":                            "Canadian Tire",
+	"Cogeco Connexion Inc,":                   "Cogeco Connexion Inc.",
+	"Cogéco Connexion Inc.":                   "Cogeco Connexion Inc.",
+	"Dóllarama":                               "Dollarama",
+	"East Link":                               "Eastlink",
+	"Event Brite":                             "Eventbrite",
+	"Food Services - House Of Commons":        "Food Services House of Commons",
+	"Food Services / House Of Commons":        "Food Services House of Commons",
+	"Food Services, House Of Commons":         "Food Services House of Commons",
+	"Food Services- House Of Commons":         "Food Services House of Commons",
+	"Food Services-House Of Commons":          "Food Services House of Commons",
+	"Go Daddy":                                "Godaddy",
+	"Grand &Toy":                              "Grand & Toy",
+	"Grand Toy":                               "Grand & Toy",
+	"House Of Commons - Food Services":        "Food Services House of Commons",
+	"House Of Commons- Food Services":         "Food Services House of Commons",
+	"House Of Commons – Chambre Des Communes": "House Of Commons / Chambre Des Communes",
+	"House Of Commons Chambre Des Communes":   "House Of Commons / Chambre Des Communes",
+	"House of Commons food services":          "Food Services House of Commons",
+	"House of commons Food Services":          "Food Services House of Commons",
+	"Hydro-Quebec":                            "Hydro Quebec",
+	"Hydroquébec":                             "Hydro Quebec",
+	"Hydroottawa":                             "Hydro Ottawa",
+	"Mail Chimp":                              "Mailchimp",
+	"Metro":                                   "Métro",
+	"Metro Media":                             "Métro Média",
+	"Métromédia":                              "Métro Média",
+	"Nation Builder":                          "Nationbuilder",
+	"NGP Van, Inc":                            "NGP VAN Inc.",
+	"NGP Van, Inc.":                           "NGP VAN Inc.",
+	"NGP Van Inc":                             "NGP VAN Inc.",
+	"Northern Micro Inc":                      "Northern Micro Inc.",
+	"Northern Micro Inc.*":                    "Northern Micro Inc.",
+	"Real Canadian Super Store":               "Real Canadian Superstore",
+	"Sask Energy":                             "Saskenergy",
+	"Sask Power":                              "Saskpower",
+	"Sask Tel":                                "Sasktel",
+	"Save On-Foods":                           "Save-On-Foods",
+	"Saveon Foods":                            "Save-On-Foods",
+	"Saveonfoods":                             "Save-On-Foods",
+	"Scotia Bank":                             "Scotiabank",
+	"Sobeys":                                  "Sobey's",
+	"Sobeys'":                                 "Sobey's",
+	"Super-C":                                 "Super C",
+	"Superc":                                  "Super C",
+	"Télus":                                   "Telus",
+	"Vista Print":                             "Vistaprint",
+	"Wal Mart":                                "Walmart",
+	"Walmart.":                                "Walmart",
+}
+
 var supplierNameFoldedCases = buildSupplierNameFoldedCases()
 
 // NormalizeSupplierName returns a deterministic supplier representation. It
@@ -600,6 +661,9 @@ func NormalizeSupplierName(name string) string {
 	if normalized, exists := SupplierNameCases[name]; exists {
 		return collapseSupplierWhitespace(normalized)
 	}
+	if normalized, exists := reviewedSupplierNameCases[name]; exists {
+		return collapseSupplierWhitespace(normalized)
+	}
 	if normalized, exists := generatedSupplierNameCases[name]; exists {
 		return collapseSupplierWhitespace(normalized)
 	}
@@ -610,8 +674,9 @@ func NormalizeSupplierName(name string) string {
 }
 
 func buildSupplierNameFoldedCases() map[string]string {
-	result := make(map[string]string, (len(SupplierNameCases)+len(generatedSupplierNameCases))*2)
+	result := make(map[string]string, (len(SupplierNameCases)+len(reviewedSupplierNameCases)+len(generatedSupplierNameCases))*2)
 	addCasesToFoldedSupplierNames(result, SupplierNameCases)
+	addCasesToFoldedSupplierNames(result, reviewedSupplierNameCases)
 	addCasesToFoldedSupplierNames(result, generatedSupplierNameCases)
 	return result
 }

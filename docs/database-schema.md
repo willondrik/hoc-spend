@@ -242,7 +242,11 @@ their subject disclosure and a traveller row, which would double-count it.
   `mps.source_identity` and a resolved historical affiliation province.
   `013_add_mp_former_member_status.sql` records parsed former-member status,
   while `014_add_member_office_budgets.sql` is required before loading annual
-  Members' Office Budget snapshots.
+   Members' Office Budget snapshots. Migration
+   `017_normalize_reviewed_supplier_names.sql` backfills reviewed supplier
+   spelling, punctuation, accent, and bilingual-label aliases across all
+   supplier-bearing expense tables; future parser ingestion applies the same
+   shared normalizer, including Administration hospitality suppliers.
 - The annual `-load-members-office-budget` command is independent of quarterly
   report loading. It inserts only a missing source-declared year and leaves an
   existing annual snapshot untouched.
